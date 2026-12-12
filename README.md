@@ -5,8 +5,8 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: baseline v0.1.0 — does nothing visible
-The plugin only registers with AML and writes one log line (`baseline v0.1.0 loaded (no hooks registered)`, tag `SA PED Endfield`).
+## Current status: v0.1.1 load-proof — does nothing visible
+The plugin only registers with AML, writes one log line (tag `SA PED Endfield`) and a text file `sa_ped_endfield_loaded.txt` (look for it in the game's `Android/data/<package>/files` folder, the AML config folder or the root of internal storage). If the file appears, AML loaded the plugin.
 
 **Not available yet:** PED hooks, RenderWare changes, shaders, lighting/skin/hair/eye/clothing materials, config file, SSAO, any visual change.
 

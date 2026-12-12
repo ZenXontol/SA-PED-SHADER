@@ -1,7 +1,23 @@
-# BUILD REPORT — SA-PED-ENDFIELD baseline v0.1.0
+# BUILD REPORT — SA-PED-ENDFIELD v0.1.1 (CI result below is for v0.1.0)
 
-## Actual compilation status: **NOT YET COMPILED**
-No Android NDK was available where this repository was prepared. **No `.so` has been built by the preparer.** The first real compilation will be the first GitHub Actions run. Until that run succeeds, nothing here is claimed to build. Even after it succeeds, load/runtime behaviour in GTA SA 2.10 ARM64 + AML remains **untested**.
+> **v0.1.1 has NOT been compiled yet.** It adds `fopen` marker-file writing and an `aml->GetLib` lookup in `src/main.cpp`. The first CI run on it is the first compilation. The CI result table below belongs to v0.1.0 (run 48936692344).
+
+## Actual compilation status: **COMPILED AND ELF-VALIDATED BY GITHUB ACTIONS (1 run)**
+The first CI run built `libsa_ped_endfield.so` and passed every workflow check (see "CI result" below). Load/runtime behaviour in GTA SA 2.10 ARM64 + AML remains **untested**: a successful build is not evidence that the plugin works in the game.
+
+## CI result (from the run log supplied by the project owner)
+| Item | Value |
+|---|---|
+| Repository | `ZenXontol/SA-PED-SHADER` |
+| Run | https://github.com/ZenXontol/SA-PED-SHADER/actions/runs/48936692344 |
+| NDK | r27c, `Pkg.Revision = 27.2.12479018` (assumption about 27.2.x confirmed) |
+| Compile / link | `main.cpp`, `logger.cpp` -> `libsa_ped_endfield.so`, ABI `arm64-v8a` only; no compiler warnings in the log |
+| Size | 19368 bytes |
+| ELF header | Class `ELF64`, Type `DYN`, Machine `AArch64` |
+| AML exports | `__GetModInfo`, `OnModLoad` present (GLOBAL DEFAULT FUNC) |
+| SHA-256 | `2cf73da97d45240116024cf6a865e6d4023ac0d9137ebafa7e90d11f0841c7d8` |
+| Artifact | `libsa_ped_endfield-arm64-v8a` (12758 bytes zipped) |
+| Only warning | GitHub notice: `actions/checkout@v4` and `actions/upload-artifact@v4` are forced from Node 20 to Node 24 (not a build problem) |
 
 ## Upstream sources used
 | Source | License | Used for |
@@ -26,11 +42,11 @@ No Android NDK was available where this repository was prepared. **No `.so` has 
 - No shader, hook, RenderWare, `timecyc`/`colorcycle`, ImGui or PSDK references in code/build files (only "no hooks"-style comments).
 
 ## Checks NOT done
-- Real compile/link with NDK r27c (CI will do this).
-- `src/main.cpp` syntax: not verified on host (needs real JNI headers via `iaml.h`).
-- That `__GetModInfo` / `OnModLoad` are exported (CI checks this and fails if missing).
-- Behaviour of the workflow on GitHub itself (action versions `actions/checkout@v4`, `nttld/setup-ndk@v1`, `actions/upload-artifact@v4`; assumption that r27c reports `Pkg.Revision 27.2.x`).
+- ~~Real compile/link with NDK r27c~~ — done by CI (see above).
+- ~~Exports `__GetModInfo` / `OnModLoad`~~ — confirmed by CI.
+- ~~Workflow behaviour on GitHub~~ — worked on the first run.
+- Not independently checked: the downloaded artifact's hash against the run log; the failure path of the workflow (log upload on failure) has never been triggered.
 - Loading in AML, AML version compatibility, GTA SA 2.10 ARM64 runtime, logcat output, stability.
 
-## Update after first CI run
-Record here: run URL, NDK revision, warnings, `llvm-readelf -h` output, SHA-256 of the `.so`.
+## Next evidence needed
+Load test on a real device (AML version, GTA SA 2.10 ARM64): confirm the `.so` loads and `logcat` (tag `SA PED Endfield`) shows `v0.1.1 loaded (no hooks registered)`. Record the result here.
