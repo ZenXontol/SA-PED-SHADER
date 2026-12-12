@@ -1,5 +1,9 @@
-// SA-PED-ENDFIELD - v0.3.0 ped-render instrumentation + symbol dump (LOG ONLY).
+// SA-PED-ENDFIELD - v0.4.0 first visual test: PED-only ambient light scale/tint.
 //
+// v0.4.0 adds ONE visual change: after CPed::SetupLighting the ambient light colour used for that
+// ped is multiplied by a configurable scale/tint (sa_ped_endfield.cfg); CPed::RemoveLighting then
+// restores the frame ambient. Only peds are affected. No shaders, no RenderWare/world/timecyc edits.
+// Everything below describes the earlier instrumentation, which is still active:
 // What this build does:
 //   * hooks CPed::Render through AML (aml->Hook on the exported symbol), calls the ORIGINAL
 //     function unchanged every time, and only counts calls;
@@ -14,12 +18,14 @@
 // Structure derived from the main.cpp of gtasa-android-plugins-base (MIT, 0xavion).
 
 #include <atomic>
+#include <cmath>
 #include <elf.h>
 #include <link.h>
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,12 +35,13 @@
 #endif
 static_assert(sizeof(void *) == 8, "ARM64 (64-bit) build required");
 
-MYMOD(sa_ped_endfield, SAPedEndfield, 0.3.0, SAPedEndfieldProject)
+MYMOD(sa_ped_endfield, SAPedEndfield, 0.4.0, SAPedEndfieldProject)
 
-#define SAPE_VERSION "0.3.0"
+#define SAPE_VERSION "0.4.0"
 #define SAPE_LOADED_FILE "sa_ped_endfield_loaded.txt"
 #define SAPE_STATUS_FILE "sa_ped_endfield_status.txt"
 #define SAPE_DISABLE_FILE "sa_ped_endfield_disable.txt"
+#define SAPE_CFG_FILE "sa_ped_endfield.cfg"
 #define SAPE_SYM_ALL_FILE "sa_ped_endfield_symbols_all.txt"
 #define SAPE_SYM_FILTERED_FILE "sa_ped_endfield_symbols_filtered.txt"
 #define SAPE_PED_RENDER_SYM "_ZN4CPed6RenderEv" // CPed::Render(), same symbol the PSDK uses
@@ -235,6 +242,142 @@ static const char *DumpSymbols() {
     return "done";
 }
 
+
+// ---- PED-only ambient light (the one visual change of v0.4.0) ---------------------------------
+
+struct RwRGBAReal {
+    float red, green, blue, alpha;
+};
+
+struct PedLightConfig {
+    bool enabled = true;
+    float ambientScale = 1.30f;
+    float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
+};
+static PedLightConfig g_cfg;
+static char g_cfgSource[560] = "defaults (no config file)";
+
+static float ClampF(float v, float lo, float hi, float fallback) {
+    if (!std::isfinite(v))
+        return fallback;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void ParseConfigText(const char *text) {
+    char line[160];
+    const char *p = text;
+    while (*p != '\0') {
+        size_t n = 0;
+        while (*p != '\0' && *p != '\n' && n < sizeof(line) - 1)
+            line[n++] = *p++;
+        while (*p != '\0' && *p != '\n')
+            ++p;
+        if (*p == '\n')
+            ++p;
+        line[n] = '\0';
+        if (line[0] == '#' || line[0] == ';')
+            continue;
+        char *eq = strchr(line, '=');
+        if (eq == NULL)
+            continue;
+        *eq = '\0';
+        const char *key = line;
+        float v = (float)atof(eq + 1);
+        if (strcmp(key, "enabled") == 0)
+            g_cfg.enabled = v != 0.0f;
+        else if (strcmp(key, "ambient_scale") == 0)
+            g_cfg.ambientScale = ClampF(v, 0.0f, 4.0f, 1.30f);
+        else if (strcmp(key, "tint_r") == 0)
+            g_cfg.tintR = ClampF(v, 0.0f, 4.0f, 1.0f);
+        else if (strcmp(key, "tint_g") == 0)
+            g_cfg.tintG = ClampF(v, 0.0f, 4.0f, 1.0f);
+        else if (strcmp(key, "tint_b") == 0)
+            g_cfg.tintB = ClampF(v, 0.0f, 4.0f, 1.0f);
+    }
+}
+
+static void LoadConfig() {
+    static const char kDefault[] =
+        "# SA-PED-ENDFIELD config (read once at game start; restart the game after editing)\n"
+        "# enabled=0 turns the ped lighting change off.\n"
+        "# Final ped ambient = game ambient * ambient_scale * tint (each channel). 1.0 = unchanged.\n"
+        "enabled=1\n"
+        "ambient_scale=1.30\n"
+        "tint_r=1.00\n"
+        "tint_g=1.00\n"
+        "tint_b=1.00\n";
+    for (int i = 0; i < g_dirCount; ++i) {
+        char path[512];
+        int n = snprintf(path, sizeof(path), "%s/%s", g_dirs[i], SAPE_CFG_FILE);
+        if (n <= 0 || n >= (int)sizeof(path))
+            continue;
+        FILE *f = fopen(path, "r");
+        if (f == NULL)
+            continue;
+        char buf[2048];
+        size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[got] = '\0';
+        ParseConfigText(buf);
+        snprintf(g_cfgSource, sizeof(g_cfgSource), "%s", path);
+        return;
+    }
+    // No config yet: create a default one in the first folder so it can be edited with a file manager.
+    if (g_dirCount > 0) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", g_dirs[0], SAPE_CFG_FILE);
+        FILE *f = fopen(path, "w");
+        if (f != NULL) {
+            fputs(kDefault, f);
+            fclose(f);
+            snprintf(g_cfgSource, sizeof(g_cfgSource), "defaults, written to %s", path);
+        }
+    }
+}
+
+static void (*g_origSetupLighting)(void *) = NULL;
+static void (*g_origRemoveLighting)(void *, bool) = NULL;
+static void (*g_setAmbientRGBA)(RwRGBAReal *) = NULL; // _Z17SetAmbientColoursP10RwRGBAReal
+static void (*g_setAmbientFrame)() = NULL;            // _Z17SetAmbientColoursv (frame ambient)
+static const RwRGBAReal *g_pedAmbientVar = NULL;      // AmbientLightColourForFrame_PedsCarsAndObjects
+static bool g_pedLightModified = false;
+static std::atomic<uint64_t> g_lightMods{0};
+static RwRGBAReal g_lastOrig = {0, 0, 0, 0}, g_lastNew = {0, 0, 0, 0};
+static const char *g_lightState = "not attempted";
+
+static bool PlausibleColour(const RwRGBAReal &c) {
+    return std::isfinite(c.red) && std::isfinite(c.green) && std::isfinite(c.blue) && c.red >= 0.0f &&
+           c.green >= 0.0f && c.blue >= 0.0f && c.red <= 8.0f && c.green <= 8.0f && c.blue <= 8.0f;
+}
+
+// Original first, then adjust ONLY the ambient colour for this ped.
+static void Hook_PedSetupLighting(void *ped) {
+    g_origSetupLighting(ped);
+    if (!g_cfg.enabled || g_pedAmbientVar == NULL || g_setAmbientRGBA == NULL)
+        return;
+    RwRGBAReal o = *g_pedAmbientVar;
+    if (!PlausibleColour(o))
+        return;
+    RwRGBAReal n = {ClampF(o.red * g_cfg.ambientScale * g_cfg.tintR, 0.0f, 3.0f, o.red),
+                    ClampF(o.green * g_cfg.ambientScale * g_cfg.tintG, 0.0f, 3.0f, o.green),
+                    ClampF(o.blue * g_cfg.ambientScale * g_cfg.tintB, 0.0f, 3.0f, o.blue), o.alpha};
+    g_setAmbientRGBA(&n);
+    g_pedLightModified = true;
+    g_lastOrig = o;
+    g_lastNew = n;
+    g_lightMods.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Original first, then put the frame ambient back if (and only if) we changed it for this ped.
+static void Hook_PedRemoveLighting(void *ped, bool flag) {
+    g_origRemoveLighting(ped, flag);
+    if (g_pedLightModified) {
+        g_pedLightModified = false;
+        if (g_setAmbientFrame != NULL)
+            g_setAmbientFrame();
+    }
+}
+
 // ---- CPed::Render instrumentation (log only) --------------------------------------------------
 
 static void (*g_origPedRender)(void *) = NULL;
@@ -245,7 +388,7 @@ static const char *g_dumpState = "not attempted";
 
 static void WriteStatus(uint64_t calls, void *lastPed) {
     double secs = (double)(NowNs() - g_firstCallNs) / 1e9;
-    char body[800];
+    char body[1400];
     snprintf(body, sizeof(body),
              "SA-PED-ENDFIELD v" SAPE_VERSION " status\n"
              "Hook CPed::Render: %s\n"
@@ -254,8 +397,14 @@ static void WriteStatus(uint64_t calls, void *lastPed) {
              "Average calls per second: %.1f\n"
              "Last CPed pointer: %p\n"
              "Symbol dump: %s\n"
-             "Visual changes: none (log only)\n",
-             g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed, g_dumpState);
+             "Ped lighting hooks: %s\n"
+             "Config: enabled=%d ambient_scale=%.2f tint=%.2f/%.2f/%.2f (%s)\n"
+             "Ped ambient changed: %llu times; last %.3f,%.3f,%.3f -> %.3f,%.3f,%.3f\n"
+             "Visual change: PED-only ambient light (see config); nothing else\n",
+             g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed, g_dumpState,
+             g_lightState, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
+             (unsigned long long)g_lightMods.load(std::memory_order_relaxed), g_lastOrig.red, g_lastOrig.green,
+             g_lastOrig.blue, g_lastNew.red, g_lastNew.green, g_lastNew.blue);
     WriteEverywhere(SAPE_STATUS_FILE, body);
 }
 
@@ -334,6 +483,46 @@ ON_MOD_LOAD() {
         g_hookState = "NOT installed (aml->Hook failed)";
         logger->Error("%s", g_hookState);
     }
+    // ---- PED-only ambient light hooks (v0.4.0) ----
+    LoadConfig();
+    if (!g_cfg.enabled) {
+        g_lightState = "NOT installed (enabled=0 in config)";
+    } else {
+        g_lightState = "installing (if this stays, the game crashed during install)";
+        WriteStatus(0, NULL);
+        uintptr_t symSetup = aml->GetSym(lib, "_ZN4CPed13SetupLightingEv");
+        uintptr_t symRemove = aml->GetSym(lib, "_ZN4CPed14RemoveLightingEb");
+        uintptr_t symAmbRGBA = aml->GetSym(lib, "_Z17SetAmbientColoursP10RwRGBAReal");
+        uintptr_t symAmbFrame = aml->GetSym(lib, "_Z17SetAmbientColoursv");
+        uintptr_t symVar = aml->GetSym(lib, "AmbientLightColourForFrame_PedsCarsAndObjects");
+        if (symSetup == 0 || symRemove == 0 || symAmbRGBA == 0 || symAmbFrame == 0 || symVar == 0) {
+            g_lightState = "NOT installed (a required symbol was not found)";
+            logger->Error("%s", g_lightState);
+        } else {
+            g_setAmbientRGBA = (void (*)(RwRGBAReal *))symAmbRGBA;
+            g_setAmbientFrame = (void (*)())symAmbFrame;
+            g_pedAmbientVar = (const RwRGBAReal *)symVar;
+            bool ok1 = aml->Hook((void *)symSetup, (void *)&Hook_PedSetupLighting, (void **)&g_origSetupLighting) &&
+                       g_origSetupLighting != NULL;
+            bool ok2 = ok1 && aml->Hook((void *)symRemove, (void *)&Hook_PedRemoveLighting,
+                                        (void **)&g_origRemoveLighting) &&
+                       g_origRemoveLighting != NULL;
+            if (ok1 && ok2) {
+                g_lightState = "installed";
+                logger->Info("ped lighting hooks installed (scale=%.2f)", g_cfg.ambientScale);
+            } else if (ok1) {
+                // Setup hooked but Remove not: never leave a modified ambient behind. Pass-through only.
+                g_cfg.enabled = false;
+                g_lightState = "PARTIAL: RemoveLighting hook failed; change disabled (pass-through)";
+                logger->Error("%s", g_lightState);
+            } else {
+                g_lightState = "NOT installed (aml->Hook failed)";
+                logger->Error("%s", g_lightState);
+            }
+        }
+    }
+    WriteStatus(0, NULL);
+
     // Breadcrumb first: if the dump ever crashed the game, the status file would still say "running".
     g_dumpState = "running (if this stays, the game crashed during the dump)";
     WriteStatus(0, NULL);

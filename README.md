@@ -5,18 +5,26 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: v0.3.0 — ped-render instrumentation + symbol dump, log only
-**Proven on a real device:** AML loads the plugin and finds `libGTASA.so` (Android 13 / API 33). The v0.2.0 hook on `CPed::Render` installed and counted calls (about 230 per second in the owner's test) with no crash.
+## Current status: v0.4.0 — first visual test (PED-only ambient light)
+**Proven on a real device (v0.2.0/v0.3.0):** AML loads the plugin; the `CPed::Render` hook works (hundreds of calls per second, no crash); the `libGTASA.so` symbol dump works. The symbols used by v0.4.0 were confirmed present in the owner's game library.
 
-**v0.3.0 (not yet tested in game):** keeps the `CPed::Render` call counter and additionally READS the exported symbol table of the loaded `libGTASA.so` and writes it to text files, so a safe lighting/material hook point can be chosen from facts instead of guesses. Files (game `Android/data/<package>/files` folder, AML config folder, internal storage root):
-- `sa_ped_endfield_loaded.txt` — plugin loaded.
-- `sa_ped_endfield_status.txt` — hook state, call count, calls/sec, symbol-dump state.
-- `sa_ped_endfield_symbols_filtered.txt` — symbols related to lights, ambient, RenderWare render state, materials, skin, shaders, `CPed`.
-- `sa_ped_endfield_symbols_all.txt` — every exported symbol (only in the first folder, written once; delete it to redo).
+**v0.4.0 (not yet tested in game):** after the game's own `CPed::SetupLighting`, the ambient light colour used for that ped is multiplied by `ambient_scale` and a per-channel tint; `CPed::RemoveLighting` then restores the frame ambient. Only peds are affected: no shaders, no RenderWare/world/vehicle changes, no `timecyc.dat`/`colorcycle.dat` edits, no screen filter.
 
-**Emergency switch:** create an empty `sa_ped_endfield_disable.txt` in one of those folders; the hook is then not installed (the symbol dump still runs unless the game crashes before it).
+**Config** `sa_ped_endfield.cfg` (created on first run in the game's `Android/data/<package>/files` folder; read once at game start, so restart the game after editing):
+```
+enabled=1
+ambient_scale=1.30
+tint_r=1.00
+tint_g=1.00
+tint_b=1.00
+```
+`enabled=0` disables the change. Final ped ambient = game ambient × `ambient_scale` × tint. `ambient_scale=1.00` with tint 1.00 = vanilla.
 
-**Not available yet:** any visual change (shaders, lighting, skin/hair/eye/clothing materials, config file, SSAO). The game must look exactly like vanilla.
+**What to look for:** CJ and other peds should look brighter in shade than before (about 30%). If world objects, buildings or vehicles also look different, tell the project owner: that would mean the ambient is not restored correctly. Emergency switch: an empty `sa_ped_endfield_disable.txt` in the same folder skips all hooks.
+
+**Status files** (same folders): `sa_ped_endfield_status.txt` (hook states, config in use, how many times the ped ambient was changed), `sa_ped_endfield_loaded.txt`, and the one-time symbol dumps `sa_ped_endfield_symbols_*.txt`.
+
+**Not available yet:** directional light, materials, skin/hair/eye/clothing looks, SSAO, shaders, runtime config reload. The Endfield-style look is a long-term goal; v0.4.0 only tests that PED-only lighting control works.
 
 ## Compatibility target
 | Item | Target |

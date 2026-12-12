@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (first visual change: PED-only ambient light)
+- Hooks `CPed::SetupLighting` and `CPed::RemoveLighting` (symbols confirmed in the owner's libGTASA.so dump). After the original SetupLighting, scales/tints the ambient colour read from `AmbientLightColourForFrame_PedsCarsAndObjects` and applies it with `SetAmbientColours(RwRGBAReal*)`; RemoveLighting restores the frame ambient via `SetAmbientColours()`.
+- Config file `sa_ped_endfield.cfg` (`enabled`, `ambient_scale`, `tint_r/g/b`), auto-created, values validated and clamped.
+- Safety: implausible colours are ignored; if the RemoveLighting hook cannot be installed the change is disabled; `enabled=0` or `sa_ped_endfield_disable.txt` skip the hooks.
+- Host tests: config parsing and hook logic against fake game functions (modify, restore, disabled, NaN input).
+
 ## 0.3.0 (symbol dump, log only)
 - Read-only dump of `libGTASA.so`'s exported dynamic symbols (via `dl_iterate_phdr`, `DT_HASH`/`DT_GNU_HASH`) to `sa_ped_endfield_symbols_all.txt` and a keyword-filtered `sa_ped_endfield_symbols_filtered.txt`. Written once; crash breadcrumb in the status file.
 - Parser logic validated on a host library (3136 defined symbols = `readelf` count).
