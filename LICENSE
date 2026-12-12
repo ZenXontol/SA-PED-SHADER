@@ -1,0 +1,15 @@
+LICENSE STATUS: NOT YET DECIDED
+
+The license for the original code of SA-PED-ENDFIELD (src/main.cpp, build files,
+documentation) has not been chosen by the project owner. Until one is added here,
+no license is granted for that code beyond what applicable law and the hosting
+platform's terms allow.
+
+Third-party files keep their own licenses and copyright notices:
+  - mod/*            AML (MIT, (c) 2026 RusJJ)            -> licenses/AML.txt
+  - mod/thirdparty/  stb_sprintf (public domain / MIT)    -> licenses/stb.txt
+  - template origin  gtasa-android-plugins-base (MIT, (c) 2026 0xavion)
+                                                          -> licenses/gtasa-android-plugins-base.LICENSE.txt
+
+If the project later incorporates AML PSDK (GPL-3.0), the license of the combined
+work must be reviewed first. This file is a status note, not legal advice.

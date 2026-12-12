@@ -1,0 +1,7 @@
+# Project (replaces the upstream template list: .vscode, NDKPath.txt, /obj, /libs)
+.vscode/
+NDKPath.txt
+/obj/
+/libs/
+/dist/
+build.log

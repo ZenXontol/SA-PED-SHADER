@@ -1,0 +1,94 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-arm64:
+    name: Build libsa_ped_endfield.so (arm64-v8a, NDK r27c)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Android NDK r27c
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Verify NDK and ARM64-only configuration
+        env:
+          NDK_DIR: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          test -x "$NDK_DIR/ndk-build"
+          cat "$NDK_DIR/source.properties"
+          grep -Eq '^Pkg\.Revision *= *27\.2\.' "$NDK_DIR/source.properties" \
+            || { echo "::error::Expected NDK r27c (27.2.x)"; exit 1; }
+          grep -Eq '^APP_ABI[[:space:]]*:=[[:space:]]*arm64-v8a[[:space:]]*$' Application.mk \
+            || { echo "::error::Application.mk is not arm64-v8a only"; exit 1; }
+          if cat Application.mk Android.mk | grep -v '^[[:space:]]*#' | grep -q 'armeabi'; then
+            echo "::error::ARM32 (armeabi) reference found in build files"; exit 1
+          fi
+          test ! -d plugin-sdk   # GPL-3.0 PSDK must not be present in the baseline
+
+      - name: Build with build.sh
+        run: |
+          set -o pipefail
+          bash ./build.sh 2>&1 | tee build.log
+
+      - name: Check .so exists
+        run: |
+          set -euo pipefail
+          test -s libs/arm64-v8a/libsa_ped_endfield.so
+          ls -l libs/arm64-v8a/
+
+      - name: Validate ELF with llvm-readelf
+        run: |
+          set -euo pipefail
+          READELF=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -n1)
+          "$READELF" -h libs/arm64-v8a/libsa_ped_endfield.so | tee elf-header.txt
+          grep -Eq 'Class:[[:space:]]+ELF64' elf-header.txt
+          grep -q 'AArch64' elf-header.txt
+          "$READELF" --dyn-syms -W libs/arm64-v8a/libsa_ped_endfield.so | grep -E '__GetModInfo|OnModLoad'
+
+      - name: Compute SHA-256
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp libs/arm64-v8a/libsa_ped_endfield.so dist/
+          cp elf-header.txt dist/
+          (cd dist && sha256sum libsa_ped_endfield.so | tee libsa_ped_endfield.so.sha256)
+          {
+            echo '### Build result'
+            echo 'Compiled and ELF-validated (AArch64). **Not tested in-game.**'
+            echo '```'
+            cat dist/libsa_ped_endfield.so.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libsa_ped_endfield-arm64-v8a
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            obj/
+          if-no-files-found: warn
