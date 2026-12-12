@@ -1,8 +1,11 @@
-// SA-PED-ENDFIELD - v0.4.0 first visual test: PED-only ambient light scale/tint.
+// SA-PED-ENDFIELD - v0.5.0: PED-only ambient light (v0.4.0) + one-time game shader log.
 //
 // v0.4.0 adds ONE visual change: after CPed::SetupLighting the ambient light colour used for that
 // ped is multiplied by a configurable scale/tint (sa_ped_endfield.cfg); CPed::RemoveLighting then
 // restores the frame ambient. Only peds are affected. No shaders, no RenderWare/world/timecyc edits.
+// v0.5.0 adds a READ-ONLY, one-time log of the game's own GLSL shader sources (hook on the game's
+// glShaderSource import; the original is always called with the unchanged source), so the PED
+// skinning shader can be identified from the owner's own game instead of guessed.
 // Everything below describes the earlier instrumentation, which is still active:
 // What this build does:
 //   * hooks CPed::Render through AML (aml->Hook on the exported symbol), calls the ORIGINAL
@@ -18,6 +21,7 @@
 // Structure derived from the main.cpp of gtasa-android-plugins-base (MIT, 0xavion).
 
 #include <atomic>
+#include <string>
 #include <cmath>
 #include <elf.h>
 #include <link.h>
@@ -35,9 +39,9 @@
 #endif
 static_assert(sizeof(void *) == 8, "ARM64 (64-bit) build required");
 
-MYMOD(sa_ped_endfield, SAPedEndfield, 0.4.0, SAPedEndfieldProject)
+MYMOD(sa_ped_endfield, SAPedEndfield, 0.5.0, SAPedEndfieldProject)
 
-#define SAPE_VERSION "0.4.0"
+#define SAPE_VERSION "0.5.0"
 #define SAPE_LOADED_FILE "sa_ped_endfield_loaded.txt"
 #define SAPE_STATUS_FILE "sa_ped_endfield_status.txt"
 #define SAPE_DISABLE_FILE "sa_ped_endfield_disable.txt"
@@ -253,6 +257,7 @@ struct PedLightConfig {
     bool enabled = true;
     float ambientScale = 1.30f;
     float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
+    bool logShaders = true;
 };
 static PedLightConfig g_cfg;
 static char g_cfgSource[560] = "defaults (no config file)";
@@ -293,6 +298,8 @@ static void ParseConfigText(const char *text) {
             g_cfg.tintG = ClampF(v, 0.0f, 4.0f, 1.0f);
         else if (strcmp(key, "tint_b") == 0)
             g_cfg.tintB = ClampF(v, 0.0f, 4.0f, 1.0f);
+        else if (strcmp(key, "log_shaders") == 0)
+            g_cfg.logShaders = v != 0.0f;
     }
 }
 
@@ -305,7 +312,9 @@ static void LoadConfig() {
         "ambient_scale=1.30\n"
         "tint_r=1.00\n"
         "tint_g=1.00\n"
-        "tint_b=1.00\n";
+        "tint_b=1.00\n"
+        "# log_shaders=1 writes the game's shader sources once (then stays off until the log files are deleted).\n"
+        "log_shaders=1\n";
     for (int i = 0; i < g_dirCount; ++i) {
         char path[512];
         int n = snprintf(path, sizeof(path), "%s/%s", g_dirs[i], SAPE_CFG_FILE);
@@ -378,6 +387,230 @@ static void Hook_PedRemoveLighting(void *ped, bool flag) {
     }
 }
 
+
+// ---- One-time, read-only log of the game's GLSL shader sources --------------------------------
+
+#define SAPE_SHADER_INDEX_FILE "sa_ped_endfield_shaders_index.txt"
+#define SAPE_SHADER_PED_FILE "sa_ped_endfield_shaders_ped.txt"
+#define SAPE_SHADER_ALL_FILE "sa_ped_endfield_shaders_all.txt"
+#define SAPE_GL_IMPORTS_FILE "sa_ped_endfield_gl_imports.txt"
+
+typedef void (*ShaderSourceFn)(unsigned, int, const char *const *, const int *);
+static ShaderSourceFn g_origShaderSource = NULL;
+static const char *g_shaderState = "not attempted";
+static uint64_t g_seenShaders[512];
+static int g_seenShaderCount = 0;
+static int g_pedLikeShaders = 0;
+static size_t g_allBytes = 0, g_pedBytes = 0;
+
+struct DynInfo {
+    bool ok;
+    uintptr_t base, symtab, strtab, jmprel, rela;
+    size_t strsz, pltrelsz, relasz;
+};
+
+static DynInfo GetDynInfo(const char *libName) {
+    DynInfo d = {false, 0, 0, 0, 0, 0, 0, 0, 0};
+    struct Ctx {
+        const char *name;
+        uintptr_t base;
+        const ElfW(Phdr) * phdr;
+        int phnum;
+        bool found;
+    } ctx = {libName, 0, NULL, 0, false};
+    dl_iterate_phdr(
+        [](struct dl_phdr_info *info, size_t, void *data) -> int {
+            Ctx *c = (Ctx *)data;
+            if (info->dlpi_name != NULL && strstr(info->dlpi_name, c->name) != NULL) {
+                c->base = (uintptr_t)info->dlpi_addr;
+                c->phdr = info->dlpi_phdr;
+                c->phnum = info->dlpi_phnum;
+                c->found = true;
+                return 1;
+            }
+            return 0;
+        },
+        &ctx);
+    if (!ctx.found)
+        return d;
+    const ElfW(Dyn) *dyn = NULL;
+    for (int i = 0; i < ctx.phnum; ++i)
+        if (ctx.phdr[i].p_type == PT_DYNAMIC)
+            dyn = (const ElfW(Dyn) *)(ctx.base + ctx.phdr[i].p_vaddr);
+    if (dyn == NULL)
+        return d;
+    d.base = ctx.base;
+    for (const ElfW(Dyn) *x = dyn; x->d_tag != DT_NULL; ++x) {
+        switch (x->d_tag) {
+        case DT_SYMTAB: d.symtab = FixPtr(x->d_un.d_ptr, ctx.base); break;
+        case DT_STRTAB: d.strtab = FixPtr(x->d_un.d_ptr, ctx.base); break;
+        case DT_STRSZ: d.strsz = x->d_un.d_val; break;
+        case DT_JMPREL: d.jmprel = FixPtr(x->d_un.d_ptr, ctx.base); break;
+        case DT_PLTRELSZ: d.pltrelsz = x->d_un.d_val; break;
+        case DT_RELA: d.rela = FixPtr(x->d_un.d_ptr, ctx.base); break;
+        case DT_RELASZ: d.relasz = x->d_un.d_val; break;
+        default: break;
+        }
+    }
+    d.ok = d.symtab != 0 && d.strtab != 0 && d.strsz != 0;
+    return d;
+}
+
+#if defined(__aarch64__)
+#define SAPE_R_JUMP_SLOT 1026u
+#define SAPE_R_GLOB_DAT 1025u
+#else // host-side tests only (x86_64)
+#define SAPE_R_JUMP_SLOT 7u
+#define SAPE_R_GLOB_DAT 6u
+#endif
+
+// Walks the import relocations of the library. Returns the GOT slot address of import `want`
+// (0 if absent). If `list` is given, writes every gl*/egl* import with its slot offset.
+static uintptr_t FindImportSlot(const DynInfo &d, const char *want, FILE *list) {
+    uintptr_t found = 0;
+    const struct {
+        uintptr_t tab;
+        size_t size;
+    } tabs[2] = {{d.jmprel, d.pltrelsz}, {d.rela, d.relasz}};
+    for (int t = 0; t < 2; ++t) {
+        if (tabs[t].tab == 0 || tabs[t].size == 0 || tabs[t].size > (64u << 20))
+            continue;
+        size_t n = tabs[t].size / sizeof(ElfW(Rela));
+        const ElfW(Rela) *r = (const ElfW(Rela) *)tabs[t].tab;
+        for (size_t i = 0; i < n; ++i) {
+            uint32_t type = (uint32_t)(r[i].r_info & 0xffffffffu);
+            uint32_t symIdx = (uint32_t)(r[i].r_info >> 32);
+            if ((type != SAPE_R_JUMP_SLOT && type != SAPE_R_GLOB_DAT) || symIdx == 0)
+                continue;
+            const ElfW(Sym) *sy = (const ElfW(Sym) *)d.symtab + symIdx;
+            if (sy->st_name == 0 || sy->st_name >= d.strsz)
+                continue;
+            const char *name = (const char *)(d.strtab + sy->st_name);
+            if (list != NULL && (strncmp(name, "gl", 2) == 0 || strncmp(name, "egl", 3) == 0))
+                fprintf(list, "%llx %s\n", (unsigned long long)r[i].r_offset, name);
+            if (found == 0 && strcmp(name, want) == 0)
+                found = d.base + r[i].r_offset;
+        }
+    }
+    return found;
+}
+
+static uint64_t Fnv1a(const char *s, size_t n, uint64_t h) {
+    for (size_t i = 0; i < n; ++i) {
+        h ^= (unsigned char)s[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void AppendFile(const char *name, const char *a, size_t an, const char *b, size_t bn) {
+    if (g_dirCount == 0)
+        return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", g_dirs[0], name);
+    FILE *f = fopen(path, "a");
+    if (f == NULL)
+        return;
+    if (a != NULL)
+        fwrite(a, 1, an, f);
+    if (b != NULL)
+        fwrite(b, 1, bn, f);
+    fclose(f);
+}
+
+// Logs each distinct shader once. Runs while the game compiles shaders, never per frame.
+static void LogShaderSource(unsigned id, int count, const char *const *str, const int *len) {
+    if (!g_cfg.logShaders || str == NULL || count <= 0 || count > 64)
+        return;
+    std::string text;
+    for (int i = 0; i < count; ++i) {
+        if (str[i] == NULL)
+            continue;
+        size_t l = (len != NULL && len[i] >= 0) ? (size_t)len[i] : strlen(str[i]);
+        if (text.size() + l > 120000)
+            return; // implausibly large: skip
+        text.append(str[i], l);
+    }
+    uint64_t h = Fnv1a(text.data(), text.size(), 1469598103934665603ull);
+    for (int i = 0; i < g_seenShaderCount; ++i)
+        if (g_seenShaders[i] == h)
+            return;
+    if (g_seenShaderCount >= 512)
+        return;
+    g_seenShaders[g_seenShaderCount++] = h;
+
+    bool pedLike = text.find("Bone") != std::string::npos;
+    bool vertex = text.find("gl_Position") != std::string::npos;
+    if (pedLike)
+        ++g_pedLikeShaders;
+
+    char head[200];
+    int hn = snprintf(head, sizeof(head), "==== shader id=%u pieces=%d bytes=%zu hash=%016llx %s%s ====\n", id, count,
+                      text.size(), (unsigned long long)h, vertex ? "vertex-like" : "fragment-like",
+                      pedLike ? " PED-LIKE(Bone)" : "");
+    if (hn <= 0)
+        return;
+    AppendFile(SAPE_SHADER_INDEX_FILE, head, (size_t)hn, NULL, 0);
+    if (g_allBytes + text.size() < 900000) {
+        AppendFile(SAPE_SHADER_ALL_FILE, head, (size_t)hn, text.data(), text.size());
+        AppendFile(SAPE_SHADER_ALL_FILE, "\n", 1, NULL, 0);
+        g_allBytes += text.size();
+    }
+    if (pedLike && g_pedBytes + text.size() < 300000) {
+        AppendFile(SAPE_SHADER_PED_FILE, head, (size_t)hn, text.data(), text.size());
+        AppendFile(SAPE_SHADER_PED_FILE, "\n", 1, NULL, 0);
+        g_pedBytes += text.size();
+    }
+}
+
+// The original is ALWAYS called with the unchanged arguments.
+static void Hook_ShaderSource(unsigned shader, int count, const char *const *str, const int *len) {
+    LogShaderSource(shader, count, str, len);
+    g_origShaderSource(shader, count, str, len);
+}
+
+static void InstallShaderLog() {
+    if (!g_cfg.logShaders) {
+        g_shaderState = "off (log_shaders=0)";
+        return;
+    }
+    if (g_dirCount == 0) {
+        g_shaderState = "NOT installed (no writable folder)";
+        return;
+    }
+    char idx[512];
+    snprintf(idx, sizeof(idx), "%s/%s", g_dirs[0], SAPE_SHADER_INDEX_FILE);
+    if (access(idx, F_OK) == 0) {
+        g_shaderState = "off (already logged; delete sa_ped_endfield_shaders_index.txt to redo)";
+        return;
+    }
+    DynInfo d = GetDynInfo("libGTASA.so");
+    if (!d.ok) {
+        g_shaderState = "NOT installed (cannot read libGTASA.so dynamic info)";
+        return;
+    }
+    char impPath[512];
+    snprintf(impPath, sizeof(impPath), "%s/%s", g_dirs[0], SAPE_GL_IMPORTS_FILE);
+    FILE *imp = fopen(impPath, "w");
+    if (imp != NULL)
+        fprintf(imp, "# gl*/egl* imports of libGTASA.so: <GOT slot offset> <name>\n");
+    uintptr_t slot = FindImportSlot(d, "glShaderSource", imp);
+    if (imp != NULL)
+        fclose(imp);
+    if (slot == 0) {
+        g_shaderState = "NOT installed (glShaderSource import not found; see gl_imports file)";
+        return;
+    }
+    if (aml->HookPLT((void *)slot, (void *)&Hook_ShaderSource, (void **)&g_origShaderSource) &&
+        g_origShaderSource != NULL) {
+        g_shaderState = "installed (logging; original always called)";
+        logger->Info("glShaderSource log installed");
+    } else {
+        g_origShaderSource = NULL;
+        g_shaderState = "NOT installed (aml->HookPLT failed)";
+    }
+}
+
 // ---- CPed::Render instrumentation (log only) --------------------------------------------------
 
 static void (*g_origPedRender)(void *) = NULL;
@@ -388,7 +621,7 @@ static const char *g_dumpState = "not attempted";
 
 static void WriteStatus(uint64_t calls, void *lastPed) {
     double secs = (double)(NowNs() - g_firstCallNs) / 1e9;
-    char body[1400];
+    char body[1700];
     snprintf(body, sizeof(body),
              "SA-PED-ENDFIELD v" SAPE_VERSION " status\n"
              "Hook CPed::Render: %s\n"
@@ -398,11 +631,12 @@ static void WriteStatus(uint64_t calls, void *lastPed) {
              "Last CPed pointer: %p\n"
              "Symbol dump: %s\n"
              "Ped lighting hooks: %s\n"
+             "Shader log: %s (unique shaders %d, PED-like %d)\n"
              "Config: enabled=%d ambient_scale=%.2f tint=%.2f/%.2f/%.2f (%s)\n"
              "Ped ambient changed: %llu times; last %.3f,%.3f,%.3f -> %.3f,%.3f,%.3f\n"
              "Visual change: PED-only ambient light (see config); nothing else\n",
              g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed, g_dumpState,
-             g_lightState, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
+             g_lightState, g_shaderState, g_seenShaderCount, g_pedLikeShaders, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
              (unsigned long long)g_lightMods.load(std::memory_order_relaxed), g_lastOrig.red, g_lastOrig.green,
              g_lastOrig.blue, g_lastNew.red, g_lastNew.green, g_lastNew.blue);
     WriteEverywhere(SAPE_STATUS_FILE, body);
@@ -521,6 +755,12 @@ ON_MOD_LOAD() {
             }
         }
     }
+    WriteStatus(0, NULL);
+
+    // ---- one-time shader source log (v0.5.0) ----
+    g_shaderState = "installing (if this stays, the game crashed during install)";
+    WriteStatus(0, NULL);
+    InstallShaderLog();
     WriteStatus(0, NULL);
 
     // Breadcrumb first: if the dump ever crashed the game, the status file would still say "running".

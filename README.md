@@ -5,26 +5,33 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: v0.4.0 — first visual test (PED-only ambient light)
-**Proven on a real device (v0.2.0/v0.3.0):** AML loads the plugin; the `CPed::Render` hook works (hundreds of calls per second, no crash); the `libGTASA.so` symbol dump works. The symbols used by v0.4.0 were confirmed present in the owner's game library.
+## Current status: v0.5.0 — PED ambient light (v0.4.0) + one-time shader log
+**Proven on a real device (v0.2.0/v0.3.0):** AML loads the plugin; the `CPed::Render` hook works; the `libGTASA.so` symbol dump works.
 
-**v0.4.0 (not yet tested in game):** after the game's own `CPed::SetupLighting`, the ambient light colour used for that ped is multiplied by `ambient_scale` and a per-channel tint; `CPed::RemoveLighting` then restores the frame ambient. Only peds are affected: no shaders, no RenderWare/world/vehicle changes, no `timecyc.dat`/`colorcycle.dat` edits, no screen filter.
+**Not yet tested in game:** v0.4.0 (PED-only ambient light) and v0.5.0 (shader log).
 
-**Config** `sa_ped_endfield.cfg` (created on first run in the game's `Android/data/<package>/files` folder; read once at game start, so restart the game after editing):
+**v0.4.0 — PED-only ambient light.** After the game's own `CPed::SetupLighting`, the ambient light colour used for that ped is multiplied by `ambient_scale` and a per-channel tint; `CPed::RemoveLighting` then restores the frame ambient. Only peds are affected.
+
+**v0.5.0 — shader log (read-only).** On the first launch the plugin hooks the game's own `glShaderSource` import, writes each distinct shader source once to text files, and always passes the unchanged source on to the game. Purpose: identify the PED skinning shader from the owner's own game before any shader is modified. It turns itself off afterwards (delete `sa_ped_endfield_shaders_index.txt` to log again) or with `log_shaders=0`.
+
+**Config** `sa_ped_endfield.cfg` (auto-created in `Android/data/<package>/files`; read once at game start, restart after editing):
 ```
 enabled=1
 ambient_scale=1.30
 tint_r=1.00
 tint_g=1.00
 tint_b=1.00
+log_shaders=1
 ```
-`enabled=0` disables the change. Final ped ambient = game ambient × `ambient_scale` × tint. `ambient_scale=1.00` with tint 1.00 = vanilla.
+`enabled=0` disables the ped lighting change. `ambient_scale=1.00` and tint 1.00 = vanilla.
 
-**What to look for:** CJ and other peds should look brighter in shade than before (about 30%). If world objects, buildings or vehicles also look different, tell the project owner: that would mean the ambient is not restored correctly. Emergency switch: an empty `sa_ped_endfield_disable.txt` in the same folder skips all hooks.
+**Files written** (game `files` folder): `sa_ped_endfield_status.txt`, `sa_ped_endfield_loaded.txt`, symbol dumps, and from v0.5.0 `sa_ped_endfield_shaders_index.txt`, `_shaders_ped.txt` (shaders mentioning `Bone`), `_shaders_all.txt` (capped at about 900 KB) and `sa_ped_endfield_gl_imports.txt`.
 
-**Status files** (same folders): `sa_ped_endfield_status.txt` (hook states, config in use, how many times the ped ambient was changed), `sa_ped_endfield_loaded.txt`, and the one-time symbol dumps `sa_ped_endfield_symbols_*.txt`.
+**Emergency switch:** an empty `sa_ped_endfield_disable.txt` in the same folder skips all hooks.
 
-**Not available yet:** directional light, materials, skin/hair/eye/clothing looks, SSAO, shaders, runtime config reload. The Endfield-style look is a long-term goal; v0.4.0 only tests that PED-only lighting control works.
+**Other graphics mods:** mods that also rewrite lighting or shaders (for example a full graphics overhaul in the same mods folder) can hide or alter these effects. Test with them removed first.
+
+**Not available yet:** modifying any shader, directional light, material looks (skin/hair/eye/clothing), SSAO, runtime config reload. The Endfield-style look is a long-term goal.
 
 ## Compatibility target
 | Item | Target |

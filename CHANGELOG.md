@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (shader source log, read-only)
+- Finds the `glShaderSource` GOT slot of `libGTASA.so` by parsing its import relocations (`DT_JMPREL`/`DT_RELA`) and hooks it with `aml->HookPLT`. The original is always called with unchanged arguments.
+- Logs each distinct shader once (FNV-1a de-duplicated): `sa_ped_endfield_shaders_index.txt`, `_shaders_ped.txt` (contains `Bone`), `_shaders_all.txt`; plus `sa_ped_endfield_gl_imports.txt` (all gl*/egl* imports with GOT offsets).
+- Auto-off after the first logged run; `log_shaders=0` in the config turns it off.
+- Host tests: import-slot scanner against a real host library; logger (de-duplication, PED-like flag, explicit lengths, null input).
+
 ## 0.4.0 (first visual change: PED-only ambient light)
 - Hooks `CPed::SetupLighting` and `CPed::RemoveLighting` (symbols confirmed in the owner's libGTASA.so dump). After the original SetupLighting, scales/tints the ambient colour read from `AmbientLightColourForFrame_PedsCarsAndObjects` and applies it with `SetAmbientColours(RwRGBAReal*)`; RemoveLighting restores the frame ambient via `SetAmbientColours()`.
 - Config file `sa_ped_endfield.cfg` (`enabled`, `ambient_scale`, `tint_r/g/b`), auto-created, values validated and clamped.
