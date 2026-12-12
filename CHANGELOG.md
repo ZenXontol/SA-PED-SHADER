@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 (PED shader patch)
+- Patches the game's lit, skinned PED vertex shaders at `glShaderSource` time: toon ramp on the main directional light, rim light, tighter specular. Exact-anchor matching (each line must occur once), 16 of the 18 skinned variants in the owner's log match; the 2 unlit ones are skipped.
+- Safety net: hook on `glCompileShader`; if a patched shader fails to compile, the original source is restored and recompiled, the GL info log is written to `sa_ped_endfield_shader_patch_log.txt`, and patching stops after 3 failures.
+- New config keys: `ped_shader`, `toon`, `rim_strength`, `rim_power`, `rim_r/g/b`, `spec_power`, `spec_amount`.
+- Shader logging now only happens on the first run (as before), independent of patching.
+- Host tests: patcher against the 18 real shaders (16 patched, brackets balanced); fallback logic against a fake GL driver (accept, reject+restore, non-PED untouched, stop after 3 failures).
+
 ## 0.5.0 (shader source log, read-only)
 - Finds the `glShaderSource` GOT slot of `libGTASA.so` by parsing its import relocations (`DT_JMPREL`/`DT_RELA`) and hooks it with `aml->HookPLT`. The original is always called with unchanged arguments.
 - Logs each distinct shader once (FNV-1a de-duplicated): `sa_ped_endfield_shaders_index.txt`, `_shaders_ped.txt` (contains `Bone`), `_shaders_all.txt`; plus `sa_ped_endfield_gl_imports.txt` (all gl*/egl* imports with GOT offsets).

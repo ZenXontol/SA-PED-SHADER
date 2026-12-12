@@ -1,4 +1,4 @@
-// SA-PED-ENDFIELD - v0.5.0: PED-only ambient light (v0.4.0) + one-time game shader log.
+// SA-PED-ENDFIELD - v0.6.0: PED-only stylized lighting (shader patch) + ambient (v0.4.0) + shader log.
 //
 // v0.4.0 adds ONE visual change: after CPed::SetupLighting the ambient light colour used for that
 // ped is multiplied by a configurable scale/tint (sa_ped_endfield.cfg); CPed::RemoveLighting then
@@ -6,6 +6,10 @@
 // v0.5.0 adds a READ-ONLY, one-time log of the game's own GLSL shader sources (hook on the game's
 // glShaderSource import; the original is always called with the unchanged source), so the PED
 // skinning shader can be identified from the owner's own game instead of guessed.
+// v0.6.0 patches the game's own PED vertex shaders (the 16 lit, skinned variants seen in the owner's
+// shader log) before they are compiled: a soft toon ramp on the main directional light, a rim light,
+// and a tighter specular highlight. Only shaders that contain the exact anchor lines are touched.
+// Safety net: if the GPU driver rejects a patched shader, the ORIGINAL source is restored and recompiled.
 // Everything below describes the earlier instrumentation, which is still active:
 // What this build does:
 //   * hooks CPed::Render through AML (aml->Hook on the exported symbol), calls the ORIGINAL
@@ -21,6 +25,7 @@
 // Structure derived from the main.cpp of gtasa-android-plugins-base (MIT, 0xavion).
 
 #include <atomic>
+#include <map>
 #include <string>
 #include <cmath>
 #include <elf.h>
@@ -39,9 +44,9 @@
 #endif
 static_assert(sizeof(void *) == 8, "ARM64 (64-bit) build required");
 
-MYMOD(sa_ped_endfield, SAPedEndfield, 0.5.0, SAPedEndfieldProject)
+MYMOD(sa_ped_endfield, SAPedEndfield, 0.6.0, SAPedEndfieldProject)
 
-#define SAPE_VERSION "0.5.0"
+#define SAPE_VERSION "0.6.0"
 #define SAPE_LOADED_FILE "sa_ped_endfield_loaded.txt"
 #define SAPE_STATUS_FILE "sa_ped_endfield_status.txt"
 #define SAPE_DISABLE_FILE "sa_ped_endfield_disable.txt"
@@ -258,6 +263,14 @@ struct PedLightConfig {
     float ambientScale = 1.30f;
     float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
     bool logShaders = true;
+    // PED shader patch (v0.6.0)
+    bool pedShader = true;
+    float toon = 0.65f;       // 0 = original N.L, 1 = full soft ramp
+    float rimStrength = 0.35f;
+    float rimPower = 3.0f;
+    float rimR = 0.70f, rimG = 0.88f, rimB = 1.00f;
+    float specPower = 12.0f;  // original game value: 4.0
+    float specAmount = 0.22f; // original game value: 0.125
 };
 static PedLightConfig g_cfg;
 static char g_cfgSource[560] = "defaults (no config file)";
@@ -300,6 +313,24 @@ static void ParseConfigText(const char *text) {
             g_cfg.tintB = ClampF(v, 0.0f, 4.0f, 1.0f);
         else if (strcmp(key, "log_shaders") == 0)
             g_cfg.logShaders = v != 0.0f;
+        else if (strcmp(key, "ped_shader") == 0)
+            g_cfg.pedShader = v != 0.0f;
+        else if (strcmp(key, "toon") == 0)
+            g_cfg.toon = ClampF(v, 0.0f, 1.0f, 0.65f);
+        else if (strcmp(key, "rim_strength") == 0)
+            g_cfg.rimStrength = ClampF(v, 0.0f, 2.0f, 0.35f);
+        else if (strcmp(key, "rim_power") == 0)
+            g_cfg.rimPower = ClampF(v, 0.5f, 8.0f, 3.0f);
+        else if (strcmp(key, "rim_r") == 0)
+            g_cfg.rimR = ClampF(v, 0.0f, 2.0f, 0.70f);
+        else if (strcmp(key, "rim_g") == 0)
+            g_cfg.rimG = ClampF(v, 0.0f, 2.0f, 0.88f);
+        else if (strcmp(key, "rim_b") == 0)
+            g_cfg.rimB = ClampF(v, 0.0f, 2.0f, 1.00f);
+        else if (strcmp(key, "spec_power") == 0)
+            g_cfg.specPower = ClampF(v, 1.0f, 64.0f, 12.0f);
+        else if (strcmp(key, "spec_amount") == 0)
+            g_cfg.specAmount = ClampF(v, 0.0f, 2.0f, 0.22f);
     }
 }
 
@@ -314,7 +345,17 @@ static void LoadConfig() {
         "tint_g=1.00\n"
         "tint_b=1.00\n"
         "# log_shaders=1 writes the game's shader sources once (then stays off until the log files are deleted).\n"
-        "log_shaders=1\n";
+        "log_shaders=1\n"
+        "# PED shader look (v0.6.0). ped_shader=0 keeps the game's original PED shaders.\n"
+        "ped_shader=1\n"
+        "toon=0.65\n"
+        "rim_strength=0.35\n"
+        "rim_power=3.0\n"
+        "rim_r=0.70\n"
+        "rim_g=0.88\n"
+        "rim_b=1.00\n"
+        "spec_power=12.0\n"
+        "spec_amount=0.22\n";
     for (int i = 0; i < g_dirCount; ++i) {
         char path[512];
         int n = snprintf(path, sizeof(path), "%s/%s", g_dirs[i], SAPE_CFG_FILE);
@@ -395,8 +436,6 @@ static void Hook_PedRemoveLighting(void *ped, bool flag) {
 #define SAPE_SHADER_ALL_FILE "sa_ped_endfield_shaders_all.txt"
 #define SAPE_GL_IMPORTS_FILE "sa_ped_endfield_gl_imports.txt"
 
-typedef void (*ShaderSourceFn)(unsigned, int, const char *const *, const int *);
-static ShaderSourceFn g_origShaderSource = NULL;
 static const char *g_shaderState = "not attempted";
 static uint64_t g_seenShaders[512];
 static int g_seenShaderCount = 0;
@@ -518,19 +557,10 @@ static void AppendFile(const char *name, const char *a, size_t an, const char *b
     fclose(f);
 }
 
-// Logs each distinct shader once. Runs while the game compiles shaders, never per frame.
-static void LogShaderSource(unsigned id, int count, const char *const *str, const int *len) {
-    if (!g_cfg.logShaders || str == NULL || count <= 0 || count > 64)
-        return;
-    std::string text;
-    for (int i = 0; i < count; ++i) {
-        if (str[i] == NULL)
-            continue;
-        size_t l = (len != NULL && len[i] >= 0) ? (size_t)len[i] : strlen(str[i]);
-        if (text.size() + l > 120000)
-            return; // implausibly large: skip
-        text.append(str[i], l);
-    }
+// Logs each distinct (original) shader once. Runs while the game compiles shaders, never per frame.
+static bool g_logActive = false;
+
+static void LogShaderText(unsigned id, int count, const std::string &text) {
     uint64_t h = Fnv1a(text.data(), text.size(), 1469598103934665603ull);
     for (int i = 0; i < g_seenShaderCount; ++i)
         if (g_seenShaders[i] == h)
@@ -563,51 +593,205 @@ static void LogShaderSource(unsigned id, int count, const char *const *str, cons
     }
 }
 
-// The original is ALWAYS called with the unchanged arguments.
+// ---- PED shader patch (v0.6.0) -------------------------------------------------------------
+
+static bool ReplaceOnce(std::string &s, const std::string &from, const std::string &to) {
+    size_t pos = s.find(from);
+    if (pos == std::string::npos || s.find(from, pos + 1) != std::string::npos)
+        return false; // missing or ambiguous: do not patch
+    s.replace(pos, from.size(), to);
+    return true;
+}
+
+static std::string F(float v) {
+    char b[32];
+    snprintf(b, sizeof(b), "%.3f", (double)v);
+    return b;
+}
+
+// Returns true and fills `out` only when every anchor line is present exactly once.
+static bool PatchPedShaderText(const std::string &in, const PedLightConfig &c, std::string &out) {
+    if (in.find("BoneWeight") == std::string::npos || in.find("uniform highp vec4 Bones[") == std::string::npos)
+        return false;
+    static const char kAmbient[] =
+        "Out_LightingColor = AmbientLightColor * MaterialAmbient.xyz + MaterialEmissive.xyz;";
+    static const char kDiffuse[] =
+        "Out_LightingColor += max(dot(DirLightDirection, WorldNormal), 0.0) * DirLightDiffuseColor;";
+    static const char kSpec[] = "float specAmt = max(pow(dot(reflVector, DirLightDirection), 4.0), 0.0) * 0.125;";
+    static const char kMain[] = "void main()";
+    if (in.find(kAmbient) == std::string::npos || in.find("vec3 WorldNormal =") == std::string::npos ||
+        in.find("uniform vec3 CameraPosition;") == std::string::npos)
+        return false;
+
+    out = in;
+    std::string ramp = "float sapeRamp(float d){ float t = smoothstep(0.28, 0.46, d) * 0.62 + smoothstep(0.72, 0.90, d) * 0.38;"
+                       " return mix(d, t, " + F(c.toon) + "); }\n";
+    if (!ReplaceOnce(out, kMain, ramp + kMain))
+        return false;
+    std::string diffuse =
+        "Out_LightingColor += sapeRamp(max(dot(DirLightDirection, WorldNormal), 0.0)) * DirLightDiffuseColor;"
+        "{ vec3 sapeN = normalize(WorldNormal); vec3 sapeV = normalize(CameraPosition - WorldPos.xyz);"
+        " float sapeRim = pow(1.0 - clamp(dot(sapeV, sapeN), 0.0, 1.0), " + F(c.rimPower) + ");"
+        " Out_LightingColor += sapeRim * " + F(c.rimStrength) + " * vec3(" + F(c.rimR) + ", " + F(c.rimG) + ", " +
+        F(c.rimB) + ") * (AmbientLightColor + DirLightDiffuseColor); }";
+    if (!ReplaceOnce(out, kDiffuse, diffuse))
+        return false;
+    std::string spec = "float specAmt = max(pow(max(dot(reflVector, DirLightDirection), 0.0), " + F(c.specPower) +
+                       "), 0.0) * " + F(c.specAmount) + ";";
+    if (!ReplaceOnce(out, kSpec, spec))
+        return false;
+    return true;
+}
+
+typedef void (*ShaderSourceFn)(unsigned, int, const char *const *, const int *);
+typedef void (*CompileShaderFn)(unsigned);
+typedef void (*GetShaderivFn)(unsigned, unsigned, int *);
+typedef void (*GetShaderInfoLogFn)(unsigned, int, int *, char *);
+static ShaderSourceFn g_origShaderSource = NULL;
+static CompileShaderFn g_origCompileShader = NULL;
+static GetShaderivFn g_glGetShaderiv = NULL;
+static GetShaderInfoLogFn g_glGetShaderInfoLog = NULL;
+static std::map<unsigned, std::string> g_originalOfPatched; // shader id -> original source (patched shaders only)
+static int g_patchedShaders = 0, g_patchFailed = 0;
+static const char *g_patchState = "not attempted";
+
+// Hook: log (optional), patch (optional), then call the original glShaderSource.
 static void Hook_ShaderSource(unsigned shader, int count, const char *const *str, const int *len) {
-    LogShaderSource(shader, count, str, len);
+    g_originalOfPatched.erase(shader);
+    if ((g_logActive || g_cfg.pedShader) && str != NULL && count > 0 && count <= 64) {
+        std::string text;
+        bool tooBig = false;
+        for (int i = 0; i < count; ++i) {
+            if (str[i] == NULL)
+                continue;
+            size_t l = (len != NULL && len[i] >= 0) ? (size_t)len[i] : strlen(str[i]);
+            if (text.size() + l > 120000) {
+                tooBig = true;
+                break;
+            }
+            text.append(str[i], l);
+        }
+        if (!tooBig) {
+            if (g_logActive)
+                LogShaderText(shader, count, text);
+            std::string patched;
+            if (g_cfg.pedShader && g_patchFailed < 3 && g_origCompileShader != NULL &&
+                PatchPedShaderText(text, g_cfg, patched)) {
+                g_originalOfPatched[shader] = text;
+                const char *p = patched.c_str();
+                int pl = (int)patched.size();
+                g_origShaderSource(shader, 1, &p, &pl);
+                ++g_patchedShaders;
+                return;
+            }
+        }
+    }
     g_origShaderSource(shader, count, str, len);
 }
 
-static void InstallShaderLog() {
-    if (!g_cfg.logShaders) {
-        g_shaderState = "off (log_shaders=0)";
+// Safety net: if a patched shader does not compile, restore the original source and recompile.
+static void Hook_CompileShader(unsigned shader) {
+    g_origCompileShader(shader);
+    auto it = g_originalOfPatched.find(shader);
+    if (it == g_originalOfPatched.end())
+        return;
+    int ok = 1;
+    if (g_glGetShaderiv != NULL)
+        g_glGetShaderiv(shader, 0x8B81 /* GL_COMPILE_STATUS */, &ok);
+    if (!ok) {
+        char logBuf[600] = {0};
+        int n = 0;
+        if (g_glGetShaderInfoLog != NULL)
+            g_glGetShaderInfoLog(shader, (int)sizeof(logBuf) - 1, &n, logBuf);
+        char head[96];
+        int hn = snprintf(head, sizeof(head), "patched shader id=%u FAILED to compile; original restored. GL log:\n", shader);
+        AppendFile("sa_ped_endfield_shader_patch_log.txt", head, (size_t)hn, logBuf, strlen(logBuf));
+        AppendFile("sa_ped_endfield_shader_patch_log.txt", "\n", 1, NULL, 0);
+        const char *p = it->second.c_str();
+        int pl = (int)it->second.size();
+        g_origShaderSource(shader, 1, &p, &pl);
+        g_origCompileShader(shader);
+        ++g_patchFailed;
+        --g_patchedShaders;
+    }
+    g_originalOfPatched.erase(shader);
+}
+
+static void InstallShaderHooks() {
+    bool wantLog = g_cfg.logShaders;
+    if (!wantLog && !g_cfg.pedShader) {
+        g_shaderState = "off (log_shaders=0 and ped_shader=0)";
+        g_patchState = "off";
         return;
     }
     if (g_dirCount == 0) {
         g_shaderState = "NOT installed (no writable folder)";
         return;
     }
-    char idx[512];
-    snprintf(idx, sizeof(idx), "%s/%s", g_dirs[0], SAPE_SHADER_INDEX_FILE);
-    if (access(idx, F_OK) == 0) {
-        g_shaderState = "off (already logged; delete sa_ped_endfield_shaders_index.txt to redo)";
-        return;
+    if (wantLog) {
+        char idx[512];
+        snprintf(idx, sizeof(idx), "%s/%s", g_dirs[0], SAPE_SHADER_INDEX_FILE);
+        if (access(idx, F_OK) == 0) {
+            wantLog = false; // already logged on an earlier run
+            g_shaderState = "log off (already logged; delete sa_ped_endfield_shaders_index.txt to redo)";
+        }
+    } else {
+        g_shaderState = "log off (log_shaders=0)";
     }
+    g_logActive = wantLog;
+
     DynInfo d = GetDynInfo("libGTASA.so");
     if (!d.ok) {
         g_shaderState = "NOT installed (cannot read libGTASA.so dynamic info)";
+        g_logActive = false;
         return;
     }
-    char impPath[512];
-    snprintf(impPath, sizeof(impPath), "%s/%s", g_dirs[0], SAPE_GL_IMPORTS_FILE);
-    FILE *imp = fopen(impPath, "w");
-    if (imp != NULL)
-        fprintf(imp, "# gl*/egl* imports of libGTASA.so: <GOT slot offset> <name>\n");
-    uintptr_t slot = FindImportSlot(d, "glShaderSource", imp);
+    FILE *imp = NULL;
+    if (g_logActive) {
+        char impPath[512];
+        snprintf(impPath, sizeof(impPath), "%s/%s", g_dirs[0], SAPE_GL_IMPORTS_FILE);
+        imp = fopen(impPath, "w");
+        if (imp != NULL)
+            fprintf(imp, "# gl*/egl* imports of libGTASA.so: <GOT slot offset> <name>\n");
+    }
+    uintptr_t slotSrc = FindImportSlot(d, "glShaderSource", imp);
     if (imp != NULL)
         fclose(imp);
-    if (slot == 0) {
-        g_shaderState = "NOT installed (glShaderSource import not found; see gl_imports file)";
+    uintptr_t slotCompile = FindImportSlot(d, "glCompileShader", NULL);
+    uintptr_t slotGetiv = FindImportSlot(d, "glGetShaderiv", NULL);
+    uintptr_t slotInfoLog = FindImportSlot(d, "glGetShaderInfoLog", NULL);
+    if (slotSrc == 0) {
+        g_shaderState = "NOT installed (glShaderSource import not found)";
+        g_patchState = "NOT installed";
+        g_logActive = false;
         return;
     }
-    if (aml->HookPLT((void *)slot, (void *)&Hook_ShaderSource, (void **)&g_origShaderSource) &&
+    if (slotGetiv != 0)
+        g_glGetShaderiv = *(GetShaderivFn *)slotGetiv;
+    if (slotInfoLog != 0)
+        g_glGetShaderInfoLog = *(GetShaderInfoLogFn *)slotInfoLog;
+
+    // The compile hook (safety net) goes first; patching only happens if it is in place.
+    bool compileHooked = false;
+    if (g_cfg.pedShader && slotCompile != 0 && g_glGetShaderiv != NULL)
+        compileHooked = aml->HookPLT((void *)slotCompile, (void *)&Hook_CompileShader, (void **)&g_origCompileShader) &&
+                        g_origCompileShader != NULL;
+    if (g_cfg.pedShader && !compileHooked) {
+        g_cfg.pedShader = false;
+        g_patchState = "NOT active (safety-net hook on glCompileShader unavailable)";
+    }
+    if (aml->HookPLT((void *)slotSrc, (void *)&Hook_ShaderSource, (void **)&g_origShaderSource) &&
         g_origShaderSource != NULL) {
-        g_shaderState = "installed (logging; original always called)";
-        logger->Info("glShaderSource log installed");
+        if (g_logActive)
+            g_shaderState = "log installed (original always called)";
+        g_patchState = g_cfg.pedShader ? "active (patches PED vertex shaders; failures restore the original)" : g_patchState;
+        logger->Info("glShaderSource hook installed (log=%d patch=%d)", g_logActive ? 1 : 0, g_cfg.pedShader ? 1 : 0);
     } else {
         g_origShaderSource = NULL;
+        g_cfg.pedShader = false;
+        g_logActive = false;
         g_shaderState = "NOT installed (aml->HookPLT failed)";
+        g_patchState = "NOT installed";
     }
 }
 
@@ -621,7 +805,7 @@ static const char *g_dumpState = "not attempted";
 
 static void WriteStatus(uint64_t calls, void *lastPed) {
     double secs = (double)(NowNs() - g_firstCallNs) / 1e9;
-    char body[1700];
+    char body[2100];
     snprintf(body, sizeof(body),
              "SA-PED-ENDFIELD v" SAPE_VERSION " status\n"
              "Hook CPed::Render: %s\n"
@@ -632,11 +816,12 @@ static void WriteStatus(uint64_t calls, void *lastPed) {
              "Symbol dump: %s\n"
              "Ped lighting hooks: %s\n"
              "Shader log: %s (unique shaders %d, PED-like %d)\n"
+             "PED shader patch: %s; patched %d, failed %d (failed ones fell back to original)\n"
              "Config: enabled=%d ambient_scale=%.2f tint=%.2f/%.2f/%.2f (%s)\n"
              "Ped ambient changed: %llu times; last %.3f,%.3f,%.3f -> %.3f,%.3f,%.3f\n"
              "Visual change: PED-only ambient light (see config); nothing else\n",
              g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed, g_dumpState,
-             g_lightState, g_shaderState, g_seenShaderCount, g_pedLikeShaders, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
+             g_lightState, g_shaderState, g_seenShaderCount, g_pedLikeShaders, g_patchState, g_patchedShaders, g_patchFailed, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
              (unsigned long long)g_lightMods.load(std::memory_order_relaxed), g_lastOrig.red, g_lastOrig.green,
              g_lastOrig.blue, g_lastNew.red, g_lastNew.green, g_lastNew.blue);
     WriteEverywhere(SAPE_STATUS_FILE, body);
@@ -757,10 +942,10 @@ ON_MOD_LOAD() {
     }
     WriteStatus(0, NULL);
 
-    // ---- one-time shader source log (v0.5.0) ----
+    // ---- shader source log (v0.5.0) + PED shader patch (v0.6.0) ----
     g_shaderState = "installing (if this stays, the game crashed during install)";
     WriteStatus(0, NULL);
-    InstallShaderLog();
+    InstallShaderHooks();
     WriteStatus(0, NULL);
 
     // Breadcrumb first: if the dump ever crashed the game, the status file would still say "running".

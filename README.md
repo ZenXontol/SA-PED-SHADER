@@ -5,33 +5,47 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: v0.5.0 — PED ambient light (v0.4.0) + one-time shader log
-**Proven on a real device (v0.2.0/v0.3.0):** AML loads the plugin; the `CPed::Render` hook works; the `libGTASA.so` symbol dump works.
+## Current status: v0.6.0 — PED stylized lighting (shader patch)
+**Proven on a real device (v0.5.0):** AML loads the plugin; the `CPed::Render` hook, the PED ambient-light hooks and the `glShaderSource` hook all install and run without crashes. The shader log captured 114 distinct shaders, 18 of them skinned (PED) vertex shaders; the status file reported the PED ambient being changed about 17,500 times.
 
-**Not yet tested in game:** v0.4.0 (PED-only ambient light) and v0.5.0 (shader log).
+**Not yet tested in game:** v0.6.0 itself (the shader patch) and its visual result.
 
-**v0.4.0 — PED-only ambient light.** After the game's own `CPed::SetupLighting`, the ambient light colour used for that ped is multiplied by `ambient_scale` and a per-channel tint; `CPed::RemoveLighting` then restores the frame ambient. Only peds are affected.
+**v0.6.0 — what it changes.** Before the game compiles them, the 16 *lit*, skinned PED vertex shaders (found in the owner's own shader log) get three edits; every anchor line must be present exactly once or the shader is left untouched:
+- a soft toon ramp on the main directional light (`toon`),
+- a rim light, tinted and scaled by the scene light (`rim_*`),
+- a tighter specular highlight (`spec_power`, `spec_amount`; game original: 4.0 and 0.125).
 
-**v0.5.0 — shader log (read-only).** On the first launch the plugin hooks the game's own `glShaderSource` import, writes each distinct shader source once to text files, and always passes the unchanged source on to the game. Purpose: identify the PED skinning shader from the owner's own game before any shader is modified. It turns itself off afterwards (delete `sa_ped_endfield_shaders_index.txt` to log again) or with `log_shaders=0`.
+Only PED shaders are touched (2 unlit skinned shaders, fragment shaders, world and vehicle shaders are not). **Safety net:** if the GPU driver rejects a patched shader, the original source is restored and recompiled automatically (details in `sa_ped_endfield_shader_patch_log.txt`); after 3 such failures patching stops.
 
-**Config** `sa_ped_endfield.cfg` (auto-created in `Android/data/<package>/files`; read once at game start, restart after editing):
+**v0.4.0 — PED ambient light** (still active): ambient colour of each ped is scaled/tinted after `CPed::SetupLighting` and restored by `CPed::RemoveLighting`.
+
+**Config** `sa_ped_endfield.cfg` (auto-created in `Android/data/<package>/files`; read once at game start — restart after editing). Keys missing from an older file use the defaults below:
 ```
-enabled=1
-ambient_scale=1.30
+enabled=1          # PED ambient light change (v0.4.0)
+ambient_scale=1.30 # 1.00 = vanilla
 tint_r=1.00
 tint_g=1.00
 tint_b=1.00
-log_shaders=1
+log_shaders=1      # logs only on the first run, then stays off
+ped_shader=1       # 0 = game's original PED shaders
+toon=0.65          # 0..1, 0 = original diffuse
+rim_strength=0.35
+rim_power=3.0
+rim_r=0.70
+rim_g=0.88
+rim_b=1.00
+spec_power=12.0
+spec_amount=0.22
 ```
-`enabled=0` disables the ped lighting change. `ambient_scale=1.00` and tint 1.00 = vanilla.
+For a purely shader-based look set `enabled=0`, or lower `ambient_scale` toward 1.00, since the toon ramp and the ambient boost add up.
 
-**Files written** (game `files` folder): `sa_ped_endfield_status.txt`, `sa_ped_endfield_loaded.txt`, symbol dumps, and from v0.5.0 `sa_ped_endfield_shaders_index.txt`, `_shaders_ped.txt` (shaders mentioning `Bone`), `_shaders_all.txt` (capped at about 900 KB) and `sa_ped_endfield_gl_imports.txt`.
+**Status and log files** (same folder): `sa_ped_endfield_status.txt` (hook states, patched/failed shader counts), `sa_ped_endfield_loaded.txt`, `sa_ped_endfield_shader_patch_log.txt` (only if a patch failed), the one-time symbol and shader dumps.
 
-**Emergency switch:** an empty `sa_ped_endfield_disable.txt` in the same folder skips all hooks.
+**Emergency switch:** an empty `sa_ped_endfield_disable.txt` in the same folder skips the hooks added before the shader stage; set `ped_shader=0` to stop the shader patch.
 
-**Other graphics mods:** mods that also rewrite lighting or shaders (for example a full graphics overhaul in the same mods folder) can hide or alter these effects. Test with them removed first.
+**Other graphics mods:** mods that also rewrite shaders or lighting (for example a full graphics overhaul in the same mods folder) can hide, alter or conflict with these effects. Test with them removed first.
 
-**Not available yet:** modifying any shader, directional light, material looks (skin/hair/eye/clothing), SSAO, runtime config reload. The Endfield-style look is a long-term goal.
+**Limits of this stage:** lighting is computed per vertex in the game's PED shaders, so the toon ramp is smoothed across triangles; a crisper per-pixel look would need fragment-shader changes (a later step). No new textures, normal or specular maps. The "Endfield" look is a long-term goal; v0.6.0 is a first stylization pass.
 
 ## Compatibility target
 | Item | Target |

@@ -1,12 +1,12 @@
 # BUILD REPORT — SA-PED-ENDFIELD (CI result table below is for v0.1.0)
 
 > **Status by version**
-> - v0.1.0: built by CI (run 48936692344), hash `2cf73da9…`.
-> - v0.1.1: built by CI (`.so` SHA-256 `c6ae4004bc3f38be1563fbfa0accce20ff5e137718b3ee7346452bb7329c6754`) and **confirmed loaded by AML on a real device** via its marker file (AML found `libGTASA.so`, Android API 33). This is the first runtime evidence.
-> - v0.2.0: built by CI and **tested on device**: status file reported `Hook CPed::Render: installed, calls observed`, 16500 calls in 71.6 s (230.3/s), no crash observed. Short test only; long-session stability not established.
-> - v0.3.0: built by CI and **tested on device**: status `Symbol dump: done`; 21931 exported symbols dumped from `libGTASA.so`.
-> - **v0.5.0: NOT compiled yet and NOT tested on device.** Adds the shader source log. Host-checked: syntax against a mock AML interface; import-slot scanner and logger logic. **Unproven:** that `libGTASA.so` imports `glShaderSource` through a slot the scanner finds (the `gl_imports` file will show), that `HookPLT` on that slot works, and that the log does not disturb the game. Includes everything of v0.4.0 below.
-> - **v0.4.0 (included in v0.5.0): NOT tested on device.** First version that changes the picture (PED-only ambient light). Checked so far: host syntax check against a mock AML interface; host tests of config parsing and of the hook logic against fake game functions. **Unproven:** that the two lighting hooks install, that `AmbientLightColourForFrame_PedsCarsAndObjects` is a 4-float `RwRGBAReal` (assumed from RenderWare/GTA SA conventions, not verified on this build), that `CPed::RemoveLighting` + `SetAmbientColours()` fully restore the ambient (a leak onto non-ped entities is the main risk), and visual result and stability.
+> - v0.1.0: built by CI (run 48936692344).
+> - v0.1.1: built by CI and **confirmed loaded by AML on a real device** (marker file; Android API 33).
+> - v0.2.0: built by CI and tested on device: `CPed::Render` hook installed, ~230-460 calls/s, no crash.
+> - v0.3.0: built by CI and tested on device: symbol dump done (21931 symbols).
+> - v0.4.0/v0.5.0: built by CI and run on device (status file of v0.5.0): PED lighting hooks `installed`, PED ambient changed 17506 times, shader log `installed` with 114 unique shaders (18 PED-like), no crash seen in that session. **The visual result of v0.4.0 has not been reported yet.**
+> - **v0.6.0: NOT compiled yet and NOT tested on device.** Host-checked: syntax against a mock AML interface; the patcher against all 18 PED-like shaders from the owner's log (16 patched, 2 skipped, brackets balanced); the compile-failure fallback against a fake GL driver. **Unproven:** that the patched GLSL actually compiles on the device's GPU driver (no GLSL compiler was available here; the runtime fallback exists for this reason), that `HookPLT` works on `glCompileShader`, and the visual result (look, banding, rim brightness) and stability.
 
 ## Actual compilation status: **COMPILED AND ELF-VALIDATED BY GITHUB ACTIONS (1 run)**
 The first CI run built `libsa_ped_endfield.so` and passed every workflow check (see "CI result" below). Load/runtime behaviour in GTA SA 2.10 ARM64 + AML remains **untested**: a successful build is not evidence that the plugin works in the game.
