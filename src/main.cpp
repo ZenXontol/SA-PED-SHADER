@@ -1,9 +1,11 @@
-// SA-PED-ENDFIELD - v0.2.0 ped-render instrumentation (LOG ONLY).
+// SA-PED-ENDFIELD - v0.3.0 ped-render instrumentation + symbol dump (LOG ONLY).
 //
 // What this build does:
 //   * hooks CPed::Render through AML (aml->Hook on the exported symbol), calls the ORIGINAL
 //     function unchanged every time, and only counts calls;
-//   * writes status text files so progress can be checked with a file manager.
+//   * writes status text files so progress can be checked with a file manager;
+//   * once per install, READS the dynamic symbol table of the loaded libGTASA.so and writes the
+//     symbol names/offsets to text files (read-only; used to pick a safe lighting/material hook).
 // What it does NOT do: no shaders, no RenderWare/render-state changes, no game-memory writes,
 // no timecyc/colorcycle changes, no screen filter. The picture must look identical to vanilla.
 // Emergency switch: create an empty file named sa_ped_endfield_disable.txt in the game's
@@ -12,6 +14,8 @@
 // Structure derived from the main.cpp of gtasa-android-plugins-base (MIT, 0xavion).
 
 #include <atomic>
+#include <elf.h>
+#include <link.h>
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 #include <stdint.h>
@@ -25,12 +29,14 @@
 #endif
 static_assert(sizeof(void *) == 8, "ARM64 (64-bit) build required");
 
-MYMOD(sa_ped_endfield, SAPedEndfield, 0.2.0, SAPedEndfieldProject)
+MYMOD(sa_ped_endfield, SAPedEndfield, 0.3.0, SAPedEndfieldProject)
 
-#define SAPE_VERSION "0.2.0"
+#define SAPE_VERSION "0.3.0"
 #define SAPE_LOADED_FILE "sa_ped_endfield_loaded.txt"
 #define SAPE_STATUS_FILE "sa_ped_endfield_status.txt"
 #define SAPE_DISABLE_FILE "sa_ped_endfield_disable.txt"
+#define SAPE_SYM_ALL_FILE "sa_ped_endfield_symbols_all.txt"
+#define SAPE_SYM_FILTERED_FILE "sa_ped_endfield_symbols_filtered.txt"
 #define SAPE_PED_RENDER_SYM "_ZN4CPed6RenderEv" // CPed::Render(), same symbol the PSDK uses
 #define SAPE_STATUS_EVERY 1500                   // rewrite status file every N CPed::Render calls
 
@@ -80,16 +86,166 @@ static bool DisableFileExists() {
     return false;
 }
 
+
+// ---- Read-only dump of libGTASA.so's exported symbols -----------------------------------------
+
+struct PhdrCtx {
+    uintptr_t base;
+    const ElfW(Phdr) *phdr;
+    int phnum;
+    bool found;
+};
+
+static int PhdrCb(struct dl_phdr_info *info, size_t, void *data) {
+    PhdrCtx *c = (PhdrCtx *)data;
+    if (info->dlpi_name != NULL && strstr(info->dlpi_name, "libGTASA.so") != NULL) {
+        c->base = (uintptr_t)info->dlpi_addr;
+        c->phdr = info->dlpi_phdr;
+        c->phnum = info->dlpi_phnum;
+        c->found = true;
+        return 1;
+    }
+    return 0;
+}
+
+static uintptr_t FixPtr(uintptr_t p, uintptr_t base) { return p < base ? p + base : p; }
+
+static char Lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+
+// Case-insensitive substring test (own implementation: no dependency on libc extensions).
+static bool ContainsNoCase(const char *hay, const char *needle) {
+    size_t nl = strlen(needle);
+    for (; *hay != '\0'; ++hay) {
+        size_t i = 0;
+        while (i < nl && hay[i] != '\0' && Lower(hay[i]) == Lower(needle[i]))
+            ++i;
+        if (i == nl)
+            return true;
+    }
+    return false;
+}
+
+// Keywords that may point at lighting / material / ped rendering code.
+static const char *const kKeywords[] = {"Light",     "Ambient",   "Directional", "RwRenderState", "RwIm",
+                                        "RpMaterial", "RpAtomic", "RpClump",     "RpGeometry",    "RpSkin",
+                                        "Skin",       "Shader",   "RwTexture",   "RwFrame",       "RwCamera",
+                                        "CPed",       "CTimeCycle", "CVisibilityPlugins", "ColourSet"};
+
+static bool MatchesKeyword(const char *name) {
+    for (size_t i = 0; i < sizeof(kKeywords) / sizeof(kKeywords[0]); ++i)
+        if (ContainsNoCase(name, kKeywords[i]))
+            return true;
+    return false;
+}
+
+static const char *DumpSymbols() {
+    if (g_dirCount == 0)
+        return "skipped (no writable folder)";
+    char allPath[512];
+    snprintf(allPath, sizeof(allPath), "%s/%s", g_dirs[0], SAPE_SYM_ALL_FILE);
+    if (access(allPath, F_OK) == 0)
+        return "skipped (already dumped; delete sa_ped_endfield_symbols_all.txt to redo)";
+
+    PhdrCtx ctx = {0, NULL, 0, false};
+    dl_iterate_phdr(PhdrCb, &ctx);
+    if (!ctx.found)
+        return "failed (libGTASA.so not found by dl_iterate_phdr)";
+
+    const ElfW(Dyn) *dyn = NULL;
+    for (int i = 0; i < ctx.phnum; ++i)
+        if (ctx.phdr[i].p_type == PT_DYNAMIC)
+            dyn = (const ElfW(Dyn) *)(ctx.base + ctx.phdr[i].p_vaddr);
+    if (dyn == NULL)
+        return "failed (no PT_DYNAMIC)";
+
+    uintptr_t symtab = 0, strtab = 0, hash = 0, gnuHash = 0;
+    size_t strsz = 0;
+    for (const ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; ++d) {
+        switch (d->d_tag) {
+        case DT_SYMTAB: symtab = FixPtr(d->d_un.d_ptr, ctx.base); break;
+        case DT_STRTAB: strtab = FixPtr(d->d_un.d_ptr, ctx.base); break;
+        case DT_STRSZ: strsz = d->d_un.d_val; break;
+        case DT_HASH: hash = FixPtr(d->d_un.d_ptr, ctx.base); break;
+        case DT_GNU_HASH: gnuHash = FixPtr(d->d_un.d_ptr, ctx.base); break;
+        default: break;
+        }
+    }
+    if (symtab == 0 || strtab == 0 || strsz == 0)
+        return "failed (dynamic section incomplete)";
+
+    size_t count = 0;
+    if (hash != 0) {
+        count = ((const uint32_t *)hash)[1]; // nchain == number of symbols
+    } else if (gnuHash != 0) {
+        const uint32_t *g = (const uint32_t *)gnuHash;
+        uint32_t nbuckets = g[0], symoffset = g[1], bloomSize = g[2];
+        const uint32_t *buckets = (const uint32_t *)((const ElfW(Addr) *)(g + 4) + bloomSize);
+        const uint32_t *chain = buckets + nbuckets;
+        uint32_t maxIdx = 0;
+        for (uint32_t b = 0; b < nbuckets; ++b)
+            if (buckets[b] > maxIdx)
+                maxIdx = buckets[b];
+        if (maxIdx < symoffset) {
+            count = symoffset;
+        } else {
+            uint32_t idx = maxIdx;
+            while (idx - symoffset < 400000u && !(chain[idx - symoffset] & 1u))
+                ++idx;
+            count = (size_t)idx + 1;
+        }
+    } else if (strtab > symtab) {
+        count = (strtab - symtab) / sizeof(ElfW(Sym));
+    }
+    if (count == 0 || count > 400000)
+        return "failed (implausible symbol count)";
+
+    FILE *fAll = fopen(allPath, "w");
+    FILE *fFilt[3] = {NULL, NULL, NULL};
+    for (int i = 0; i < g_dirCount; ++i) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", g_dirs[i], SAPE_SYM_FILTERED_FILE);
+        fFilt[i] = fopen(path, "w");
+    }
+    if (fAll == NULL)
+        return "failed (cannot open output file)";
+
+    fprintf(fAll, "# libGTASA.so exported symbols: <offset from base> <name>\n# base=0x%llx count=%zu\n",
+            (unsigned long long)ctx.base, count);
+    size_t written = 0, filtered = 0;
+    const ElfW(Sym) *syms = (const ElfW(Sym) *)symtab;
+    for (size_t i = 0; i < count; ++i) {
+        const ElfW(Sym) &sy = syms[i];
+        if (sy.st_name == 0 || sy.st_name >= strsz || sy.st_shndx == SHN_UNDEF)
+            continue;
+        const char *name = (const char *)(strtab + sy.st_name);
+        fprintf(fAll, "%llx %s\n", (unsigned long long)sy.st_value, name);
+        ++written;
+        if (filtered < 4000 && MatchesKeyword(name)) {
+            for (int k = 0; k < g_dirCount; ++k)
+                if (fFilt[k] != NULL)
+                    fprintf(fFilt[k], "%llx %s\n", (unsigned long long)sy.st_value, name);
+            ++filtered;
+        }
+    }
+    fclose(fAll);
+    for (int k = 0; k < g_dirCount; ++k)
+        if (fFilt[k] != NULL)
+            fclose(fFilt[k]);
+    logger->Info("symbol dump: %zu symbols, %zu in filtered file", written, filtered);
+    return "done";
+}
+
 // ---- CPed::Render instrumentation (log only) --------------------------------------------------
 
 static void (*g_origPedRender)(void *) = NULL;
 static std::atomic<uint64_t> g_renderCalls{0};
 static uint64_t g_firstCallNs = 0;
 static const char *g_hookState = "not attempted";
+static const char *g_dumpState = "not attempted";
 
 static void WriteStatus(uint64_t calls, void *lastPed) {
     double secs = (double)(NowNs() - g_firstCallNs) / 1e9;
-    char body[640];
+    char body[800];
     snprintf(body, sizeof(body),
              "SA-PED-ENDFIELD v" SAPE_VERSION " status\n"
              "Hook CPed::Render: %s\n"
@@ -97,8 +253,9 @@ static void WriteStatus(uint64_t calls, void *lastPed) {
              "Seconds since first call: %.1f\n"
              "Average calls per second: %.1f\n"
              "Last CPed pointer: %p\n"
+             "Symbol dump: %s\n"
              "Visual changes: none (log only)\n",
-             g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed);
+             g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed, g_dumpState);
     WriteEverywhere(SAPE_STATUS_FILE, body);
 }
 
@@ -177,5 +334,10 @@ ON_MOD_LOAD() {
         g_hookState = "NOT installed (aml->Hook failed)";
         logger->Error("%s", g_hookState);
     }
+    // Breadcrumb first: if the dump ever crashed the game, the status file would still say "running".
+    g_dumpState = "running (if this stays, the game crashed during the dump)";
+    WriteStatus(0, NULL);
+    g_dumpState = DumpSymbols();
+    logger->Info("symbol dump: %s", g_dumpState);
     WriteStatus(0, NULL);
 }

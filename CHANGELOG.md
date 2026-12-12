@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.2.0 (ped-render instrumentation, log only)
+## 0.3.0 (symbol dump, log only)
+- Read-only dump of `libGTASA.so`'s exported dynamic symbols (via `dl_iterate_phdr`, `DT_HASH`/`DT_GNU_HASH`) to `sa_ped_endfield_symbols_all.txt` and a keyword-filtered `sa_ped_endfield_symbols_filtered.txt`. Written once; crash breadcrumb in the status file.
+- Parser logic validated on a host library (3136 defined symbols = `readelf` count).
+- `CPed::Render` counter from 0.2.0 unchanged. Still no visual change.
+
+## 0.2.0 (ped-render instrumentation, log only; hook confirmed working on device)
 - Hooks `CPed::Render` via `aml->Hook` on `_ZN4CPed6RenderEv`; the original is always called unchanged; only a call counter is kept.
 - Writes `sa_ped_endfield_status.txt` (hook state, call count, calls/sec) every 1500 calls; crash breadcrumb written before the hook is installed.
 - Emergency switch `sa_ped_endfield_disable.txt`.

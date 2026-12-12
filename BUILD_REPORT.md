@@ -3,7 +3,8 @@
 > **Status by version**
 > - v0.1.0: built by CI (run 48936692344), hash `2cf73da9…`.
 > - v0.1.1: built by CI (`.so` SHA-256 `c6ae4004bc3f38be1563fbfa0accce20ff5e137718b3ee7346452bb7329c6754`) and **confirmed loaded by AML on a real device** via its marker file (AML found `libGTASA.so`, Android API 33). This is the first runtime evidence.
-> - **v0.2.0: NOT compiled yet and NOT tested.** It adds a `CPed::Render` hook (log only). Only a host syntax check of `src/main.cpp` against a mock AML interface was done. First CI run = first real compilation; first device run = first test of the hook (symbol lookup, hook install and stability are all unproven).
+> - v0.2.0: built by CI and **tested on device**: status file reported `Hook CPed::Render: installed, calls observed`, 16500 calls in 71.6 s (230.3/s), no crash observed. Short test only; long-session stability not established.
+> - **v0.3.0: NOT compiled yet and NOT tested.** Adds a read-only symbol-table dump. Checked so far: host syntax check against a mock AML interface, and the ELF symbol parser run against a host library (3136 symbols, equal to `readelf`). Unproven on Android: that `dl_iterate_phdr` finds `libGTASA.so`, that the in-memory dynamic section uses the pointer layout the parser assumes, and that the dump does not crash the game.
 
 ## Actual compilation status: **COMPILED AND ELF-VALIDATED BY GITHUB ACTIONS (1 run)**
 The first CI run built `libsa_ped_endfield.so` and passed every workflow check (see "CI result" below). Load/runtime behaviour in GTA SA 2.10 ARM64 + AML remains **untested**: a successful build is not evidence that the plugin works in the game.

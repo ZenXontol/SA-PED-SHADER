@@ -5,16 +5,16 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: v0.2.0 — ped-render instrumentation, log only
-**Proven on a real device (v0.1.1, Android 13/API 33):** AML loads the plugin and finds `libGTASA.so`.
+## Current status: v0.3.0 — ped-render instrumentation + symbol dump, log only
+**Proven on a real device:** AML loads the plugin and finds `libGTASA.so` (Android 13 / API 33). The v0.2.0 hook on `CPed::Render` installed and counted calls (about 230 per second in the owner's test) with no crash.
 
-**v0.2.0 (not yet tested in game):** hooks `CPed::Render` through AML, always calls the original function, and only counts calls. It writes status files so you can check progress with a file manager:
+**v0.3.0 (not yet tested in game):** keeps the `CPed::Render` call counter and additionally READS the exported symbol table of the loaded `libGTASA.so` and writes it to text files, so a safe lighting/material hook point can be chosen from facts instead of guesses. Files (game `Android/data/<package>/files` folder, AML config folder, internal storage root):
 - `sa_ped_endfield_loaded.txt` — plugin loaded.
-- `sa_ped_endfield_status.txt` — hook state, number of `CPed::Render` calls, calls per second.
+- `sa_ped_endfield_status.txt` — hook state, call count, calls/sec, symbol-dump state.
+- `sa_ped_endfield_symbols_filtered.txt` — symbols related to lights, ambient, RenderWare render state, materials, skin, shaders, `CPed`.
+- `sa_ped_endfield_symbols_all.txt` — every exported symbol (only in the first folder, written once; delete it to redo).
 
-Files are written to the game's `Android/data/<package>/files` folder, the AML config folder and the root of internal storage.
-
-**Emergency switch:** create an empty file `sa_ped_endfield_disable.txt` in one of those folders; the hook is then not installed.
+**Emergency switch:** create an empty `sa_ped_endfield_disable.txt` in one of those folders; the hook is then not installed (the symbol dump still runs unless the game crashes before it).
 
 **Not available yet:** any visual change (shaders, lighting, skin/hair/eye/clothing materials, config file, SSAO). The game must look exactly like vanilla.
 
