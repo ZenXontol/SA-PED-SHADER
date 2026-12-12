@@ -5,12 +5,18 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: v0.1.1 load-proof — does nothing visible
-The plugin only registers with AML, writes one log line (tag `SA PED Endfield`) and a text file `sa_ped_endfield_loaded.txt` (look for it in the game's `Android/data/<package>/files` folder, the AML config folder or the root of internal storage). If the file appears, AML loaded the plugin.
+## Current status: v0.2.0 — ped-render instrumentation, log only
+**Proven on a real device (v0.1.1, Android 13/API 33):** AML loads the plugin and finds `libGTASA.so`.
 
-**Not available yet:** PED hooks, RenderWare changes, shaders, lighting/skin/hair/eye/clothing materials, config file, SSAO, any visual change.
+**v0.2.0 (not yet tested in game):** hooks `CPed::Render` through AML, always calls the original function, and only counts calls. It writes status files so you can check progress with a file manager:
+- `sa_ped_endfield_loaded.txt` — plugin loaded.
+- `sa_ped_endfield_status.txt` — hook state, number of `CPed::Render` calls, calls per second.
 
-**Not yet proven:** that it loads in AML, or runs on a real GTA SA 2.10 ARM64 install. Treat any build as untested until you test it. See `BUILD_REPORT.md`.
+Files are written to the game's `Android/data/<package>/files` folder, the AML config folder and the root of internal storage.
+
+**Emergency switch:** create an empty file `sa_ped_endfield_disable.txt` in one of those folders; the hook is then not installed.
+
+**Not available yet:** any visual change (shaders, lighting, skin/hair/eye/clothing materials, config file, SSAO). The game must look exactly like vanilla.
 
 ## Compatibility target
 | Item | Target |

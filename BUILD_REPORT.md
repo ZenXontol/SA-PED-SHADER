@@ -1,6 +1,9 @@
-# BUILD REPORT — SA-PED-ENDFIELD v0.1.1 (CI result below is for v0.1.0)
+# BUILD REPORT — SA-PED-ENDFIELD (CI result table below is for v0.1.0)
 
-> **v0.1.1 has NOT been compiled yet.** It adds `fopen` marker-file writing and an `aml->GetLib` lookup in `src/main.cpp`. The first CI run on it is the first compilation. The CI result table below belongs to v0.1.0 (run 48936692344).
+> **Status by version**
+> - v0.1.0: built by CI (run 48936692344), hash `2cf73da9…`.
+> - v0.1.1: built by CI (`.so` SHA-256 `c6ae4004bc3f38be1563fbfa0accce20ff5e137718b3ee7346452bb7329c6754`) and **confirmed loaded by AML on a real device** via its marker file (AML found `libGTASA.so`, Android API 33). This is the first runtime evidence.
+> - **v0.2.0: NOT compiled yet and NOT tested.** It adds a `CPed::Render` hook (log only). Only a host syntax check of `src/main.cpp` against a mock AML interface was done. First CI run = first real compilation; first device run = first test of the hook (symbol lookup, hook install and stability are all unproven).
 
 ## Actual compilation status: **COMPILED AND ELF-VALIDATED BY GITHUB ACTIONS (1 run)**
 The first CI run built `libsa_ped_endfield.so` and passed every workflow check (see "CI result" below). Load/runtime behaviour in GTA SA 2.10 ARM64 + AML remains **untested**: a successful build is not evidence that the plugin works in the game.

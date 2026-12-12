@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.1 (load-proof)
+## 0.2.0 (ped-render instrumentation, log only)
+- Hooks `CPed::Render` via `aml->Hook` on `_ZN4CPed6RenderEv`; the original is always called unchanged; only a call counter is kept.
+- Writes `sa_ped_endfield_status.txt` (hook state, call count, calls/sec) every 1500 calls; crash breadcrumb written before the hook is installed.
+- Emergency switch `sa_ped_endfield_disable.txt`.
+- No PSDK used (no GPL code); no render-state, shader or memory changes.
+
+## 0.1.1 (load-proof; confirmed loaded on device)
 - Writes `sa_ped_endfield_loaded.txt` (to AML data, config and internal folders) and logs the `libGTASA.so` base, so a user can confirm on-device that AML loaded the plugin. Still no hooks or render changes.
 
 ## 0.1.0 (baseline; built by CI, run 48936692344)
