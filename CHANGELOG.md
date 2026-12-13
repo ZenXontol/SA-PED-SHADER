@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (program-pairing log, read-only)
+- Hooks `glAttachShader` and `glLinkProgram` (originals always called) and logs, once, each program's vertex/fragment pair to `sa_ped_endfield_programs.txt` and the text of fragment shaders used by PED programs to `sa_ped_endfield_ped_fragments.txt`.
+- New config key `log_programs` (default 1; logging stops after the first run).
+- Status file: new `Program log:` line (programs, PED programs, distinct PED fragment shaders).
+- Host test with real shaders from the owner's log: pairing, PED detection, fragment de-duplication, unknown program ignored, sources unchanged.
+
 ## 0.6.0 (PED shader patch)
 - Patches the game's lit, skinned PED vertex shaders at `glShaderSource` time: toon ramp on the main directional light, rim light, tighter specular. Exact-anchor matching (each line must occur once), 16 of the 18 skinned variants in the owner's log match; the 2 unlit ones are skipped.
 - Safety net: hook on `glCompileShader`; if a patched shader fails to compile, the original source is restored and recompiled, the GL info log is written to `sa_ped_endfield_shader_patch_log.txt`, and patching stops after 3 failures.

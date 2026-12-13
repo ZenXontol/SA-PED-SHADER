@@ -5,19 +5,16 @@ Native C++ plugin for **GTA San Andreas Android 2.10 (ARM64 only)**, loaded by *
 ## Goal
 Long-term goal: PED-only (character) rendering improvements toward a stylized semi-realistic look, without touching world, vehicles, `timecyc.dat`/`colorcycle.dat`, or applying global screen filters.
 
-## Current status: v0.6.0 — PED stylized lighting (shader patch)
-**Proven on a real device (v0.5.0):** AML loads the plugin; the `CPed::Render` hook, the PED ambient-light hooks and the `glShaderSource` hook all install and run without crashes. The shader log captured 114 distinct shaders, 18 of them skinned (PED) vertex shaders; the status file reported the PED ambient being changed about 17,500 times.
+## Current status: v0.7.0 — program-pairing log (stage 1 of per-pixel PED shading)
+**Proven on a real device (v0.6.0):** AML loads the plugin; the `CPed::Render` hook, PED ambient hooks and shader hooks work. The PED shader patch (16 skinned PED vertex shaders) compiled on the owner's GPU with 0 failures; the owner's screenshots show a visible blue rim light and tinting on peds only, with and without another graphics mod installed.
 
-**Not yet tested in game:** v0.6.0 itself (the shader patch) and its visual result.
+**Not yet tested in game:** v0.7.0.
 
-**v0.6.0 — what it changes.** Before the game compiles them, the 16 *lit*, skinned PED vertex shaders (found in the owner's own shader log) get three edits; every anchor line must be present exactly once or the shader is left untouched:
-- a soft toon ramp on the main directional light (`toon`),
-- a rim light, tinted and scaled by the scene light (`rim_*`),
-- a tighter specular highlight (`spec_power`, `spec_amount`; game original: 4.0 and 0.125).
+**v0.7.0 — what it adds (read-only).** The plugin hooks the game's `glAttachShader` and `glLinkProgram` imports and, once, writes which vertex shader is linked with which fragment shader (`sa_ped_endfield_programs.txt`) and the full text of every fragment shader used by a PED program (`sa_ped_endfield_ped_fragments.txt`). Originals are always called unchanged; it turns itself off afterwards (delete `sa_ped_endfield_programs.txt` to log again) or with `log_programs=0`.
 
-Only PED shaders are touched (2 unlit skinned shaders, fragment shaders, world and vehicle shaders are not). **Safety net:** if the GPU driver rejects a patched shader, the original source is restored and recompiled automatically (details in `sa_ped_endfield_shader_patch_log.txt`); after 3 such failures patching stops.
+**Why:** to confirm which fragment shaders PED programs use, and whether any of them is shared with non-PED programs. In the owner's earlier shader log, the 16 PED vertex shaders share exactly one set of varyings with one simple fragment shader, and no non-PED vertex shader does; this log checks that conclusion. Stage 2 (per-pixel toon and rim in the fragment shader) depends on it.
 
-**v0.4.0 — PED ambient light** (still active): ambient colour of each ped is scaled/tinted after `CPed::SetupLighting` and restored by `CPed::RemoveLighting`.
+**Still active from earlier versions:** the PED shader patch (toon ramp, rim light, tighter specular on the main directional light, per vertex; compile failures restore the original), the PED ambient light change (v0.4.0), and the one-time shader/symbol logs.
 
 **Config** `sa_ped_endfield.cfg` (auto-created in `Android/data/<package>/files`; read once at game start — restart after editing). Keys missing from an older file use the defaults below:
 ```
@@ -27,6 +24,7 @@ tint_r=1.00
 tint_g=1.00
 tint_b=1.00
 log_shaders=1      # logs only on the first run, then stays off
+log_programs=1     # vertex/fragment pairing log, first run only
 ped_shader=1       # 0 = game's original PED shaders
 toon=0.65          # 0..1, 0 = original diffuse
 rim_strength=0.35

@@ -1,4 +1,4 @@
-// SA-PED-ENDFIELD - v0.6.0: PED-only stylized lighting (shader patch) + ambient (v0.4.0) + shader log.
+// SA-PED-ENDFIELD - v0.7.0: PED shader patch (v0.6.0) + ambient (v0.4.0) + shader log + program-pairing log.
 //
 // v0.4.0 adds ONE visual change: after CPed::SetupLighting the ambient light colour used for that
 // ped is multiplied by a configurable scale/tint (sa_ped_endfield.cfg); CPed::RemoveLighting then
@@ -10,6 +10,9 @@
 // shader log) before they are compiled: a soft toon ramp on the main directional light, a rim light,
 // and a tighter specular highlight. Only shaders that contain the exact anchor lines are touched.
 // Safety net: if the GPU driver rejects a patched shader, the ORIGINAL source is restored and recompiled.
+// v0.7.0 adds a READ-ONLY, one-time log of which vertex shader is linked with which fragment shader
+// (hooks on the game's glAttachShader / glLinkProgram imports; originals always called unchanged).
+// It is stage 1 of per-pixel PED shading: it tells us which fragment shaders PED programs use.
 // Everything below describes the earlier instrumentation, which is still active:
 // What this build does:
 //   * hooks CPed::Render through AML (aml->Hook on the exported symbol), calls the ORIGINAL
@@ -27,6 +30,7 @@
 #include <atomic>
 #include <map>
 #include <string>
+#include <vector>
 #include <cmath>
 #include <elf.h>
 #include <link.h>
@@ -44,9 +48,9 @@
 #endif
 static_assert(sizeof(void *) == 8, "ARM64 (64-bit) build required");
 
-MYMOD(sa_ped_endfield, SAPedEndfield, 0.6.0, SAPedEndfieldProject)
+MYMOD(sa_ped_endfield, SAPedEndfield, 0.7.0, SAPedEndfieldProject)
 
-#define SAPE_VERSION "0.6.0"
+#define SAPE_VERSION "0.7.0"
 #define SAPE_LOADED_FILE "sa_ped_endfield_loaded.txt"
 #define SAPE_STATUS_FILE "sa_ped_endfield_status.txt"
 #define SAPE_DISABLE_FILE "sa_ped_endfield_disable.txt"
@@ -263,6 +267,7 @@ struct PedLightConfig {
     float ambientScale = 1.30f;
     float tintR = 1.0f, tintG = 1.0f, tintB = 1.0f;
     bool logShaders = true;
+    bool logPrograms = true; // one-time vertex/fragment pairing log (v0.7.0)
     // PED shader patch (v0.6.0)
     bool pedShader = true;
     float toon = 0.65f;       // 0 = original N.L, 1 = full soft ramp
@@ -313,6 +318,8 @@ static void ParseConfigText(const char *text) {
             g_cfg.tintB = ClampF(v, 0.0f, 4.0f, 1.0f);
         else if (strcmp(key, "log_shaders") == 0)
             g_cfg.logShaders = v != 0.0f;
+        else if (strcmp(key, "log_programs") == 0)
+            g_cfg.logPrograms = v != 0.0f;
         else if (strcmp(key, "ped_shader") == 0)
             g_cfg.pedShader = v != 0.0f;
         else if (strcmp(key, "toon") == 0)
@@ -346,6 +353,8 @@ static void LoadConfig() {
         "tint_b=1.00\n"
         "# log_shaders=1 writes the game's shader sources once (then stays off until the log files are deleted).\n"
         "log_shaders=1\n"
+        "# log_programs=1 writes which vertex/fragment shaders are linked together (once, then off).\n"
+        "log_programs=1\n"
         "# PED shader look (v0.6.0). ped_shader=0 keeps the game's original PED shaders.\n"
         "ped_shader=1\n"
         "toon=0.65\n"
@@ -437,6 +446,7 @@ static void Hook_PedRemoveLighting(void *ped, bool flag) {
 #define SAPE_GL_IMPORTS_FILE "sa_ped_endfield_gl_imports.txt"
 
 static const char *g_shaderState = "not attempted";
+static const char *g_programState = "not attempted";
 static uint64_t g_seenShaders[512];
 static int g_seenShaderCount = 0;
 static int g_pedLikeShaders = 0;
@@ -655,10 +665,95 @@ static std::map<unsigned, std::string> g_originalOfPatched; // shader id -> orig
 static int g_patchedShaders = 0, g_patchFailed = 0;
 static const char *g_patchState = "not attempted";
 
+// ---- Program pairing log (v0.7.0, read-only) ------------------------------------------------
+
+#define SAPE_PROGRAMS_FILE "sa_ped_endfield_programs.txt"
+#define SAPE_PED_FRAG_FILE "sa_ped_endfield_ped_fragments.txt"
+
+struct ShaderInfo {
+    uint64_t hash;
+    bool vertex;
+    bool ped;
+    std::string fragText; // kept for fragment shaders only
+};
+typedef void (*AttachShaderFn)(unsigned, unsigned);
+typedef void (*LinkProgramFn)(unsigned);
+static AttachShaderFn g_origAttachShader = NULL;
+static LinkProgramFn g_origLinkProgram = NULL;
+static bool g_progLogActive = false;
+static std::map<unsigned, ShaderInfo> g_shaderInfo;
+static std::map<unsigned, std::vector<unsigned>> g_programShaders;
+static uint64_t g_seenPedFrags[64];
+static int g_seenPedFragCount = 0;
+static int g_programsLogged = 0, g_pedPrograms = 0;
+
+static void RecordShaderInfo(unsigned shader, const std::string &text) {
+    ShaderInfo si;
+    si.hash = Fnv1a(text.data(), text.size(), 1469598103934665603ull);
+    si.vertex = text.find("gl_Position") != std::string::npos;
+    si.ped = text.find("Bone") != std::string::npos;
+    if (!si.vertex)
+        si.fragText = text;
+    g_shaderInfo[shader] = si;
+}
+
+static void LogProgram(unsigned program) {
+    auto it = g_programShaders.find(program);
+    if (it == g_programShaders.end())
+        return;
+    const ShaderInfo *vs = NULL, *fs = NULL;
+    for (size_t i = 0; i < it->second.size(); ++i) {
+        auto si = g_shaderInfo.find(it->second[i]);
+        if (si == g_shaderInfo.end())
+            continue;
+        if (si->second.vertex)
+            vs = &si->second;
+        else
+            fs = &si->second;
+    }
+    if (vs != NULL && fs != NULL && g_programsLogged < 600) {
+        char line[160];
+        int n = snprintf(line, sizeof(line), "program=%u vs=%016llx fs=%016llx ped=%d\n", program,
+                         (unsigned long long)vs->hash, (unsigned long long)fs->hash, vs->ped ? 1 : 0);
+        if (n > 0)
+            AppendFile(SAPE_PROGRAMS_FILE, line, (size_t)n, NULL, 0);
+        ++g_programsLogged;
+        if (vs->ped) {
+            ++g_pedPrograms;
+            bool seen = false;
+            for (int i = 0; i < g_seenPedFragCount; ++i)
+                if (g_seenPedFrags[i] == fs->hash)
+                    seen = true;
+            if (!seen && g_seenPedFragCount < 64) {
+                g_seenPedFrags[g_seenPedFragCount++] = fs->hash;
+                char head[120];
+                int hn = snprintf(head, sizeof(head), "==== PED fragment shader hash=%016llx (paired with vs=%016llx) ====\n",
+                                  (unsigned long long)fs->hash, (unsigned long long)vs->hash);
+                if (hn > 0)
+                    AppendFile(SAPE_PED_FRAG_FILE, head, (size_t)hn, fs->fragText.data(), fs->fragText.size());
+                AppendFile(SAPE_PED_FRAG_FILE, "\n", 1, NULL, 0);
+            }
+        }
+    }
+    g_programShaders.erase(it);
+}
+
+static void Hook_AttachShader(unsigned program, unsigned shader) {
+    g_origAttachShader(program, shader);
+    if (g_programShaders[program].size() < 8)
+        g_programShaders[program].push_back(shader);
+}
+
+static void Hook_LinkProgram(unsigned program) {
+    g_origLinkProgram(program);
+    LogProgram(program);
+}
+
 // Hook: log (optional), patch (optional), then call the original glShaderSource.
 static void Hook_ShaderSource(unsigned shader, int count, const char *const *str, const int *len) {
     g_originalOfPatched.erase(shader);
-    if ((g_logActive || g_cfg.pedShader) && str != NULL && count > 0 && count <= 64) {
+    g_shaderInfo.erase(shader);
+    if ((g_logActive || g_cfg.pedShader || g_progLogActive) && str != NULL && count > 0 && count <= 64) {
         std::string text;
         bool tooBig = false;
         for (int i = 0; i < count; ++i) {
@@ -672,6 +767,8 @@ static void Hook_ShaderSource(unsigned shader, int count, const char *const *str
             text.append(str[i], l);
         }
         if (!tooBig) {
+            if (g_progLogActive)
+                RecordShaderInfo(shader, text);
             if (g_logActive)
                 LogShaderText(shader, count, text);
             std::string patched;
@@ -719,8 +816,8 @@ static void Hook_CompileShader(unsigned shader) {
 
 static void InstallShaderHooks() {
     bool wantLog = g_cfg.logShaders;
-    if (!wantLog && !g_cfg.pedShader) {
-        g_shaderState = "off (log_shaders=0 and ped_shader=0)";
+    if (!wantLog && !g_cfg.pedShader && !g_cfg.logPrograms) {
+        g_shaderState = "off (log_shaders=0, log_programs=0 and ped_shader=0)";
         g_patchState = "off";
         return;
     }
@@ -739,6 +836,18 @@ static void InstallShaderHooks() {
         g_shaderState = "log off (log_shaders=0)";
     }
     g_logActive = wantLog;
+
+    bool wantProg = g_cfg.logPrograms;
+    if (wantProg) {
+        char pp[512];
+        snprintf(pp, sizeof(pp), "%s/%s", g_dirs[0], SAPE_PROGRAMS_FILE);
+        if (access(pp, F_OK) == 0) {
+            wantProg = false; // already logged on an earlier run
+            g_programState = "off (already logged; delete sa_ped_endfield_programs.txt to redo)";
+        }
+    } else {
+        g_programState = "off (log_programs=0)";
+    }
 
     DynInfo d = GetDynInfo("libGTASA.so");
     if (!d.ok) {
@@ -765,6 +874,22 @@ static void InstallShaderHooks() {
         g_patchState = "NOT installed";
         g_logActive = false;
         return;
+    }
+    if (wantProg) {
+        uintptr_t slotAttach = FindImportSlot(d, "glAttachShader", NULL);
+        uintptr_t slotLink = FindImportSlot(d, "glLinkProgram", NULL);
+        if (slotAttach != 0 && slotLink != 0 &&
+            aml->HookPLT((void *)slotAttach, (void *)&Hook_AttachShader, (void **)&g_origAttachShader) &&
+            g_origAttachShader != NULL &&
+            aml->HookPLT((void *)slotLink, (void *)&Hook_LinkProgram, (void **)&g_origLinkProgram) &&
+            g_origLinkProgram != NULL) {
+            g_progLogActive = true;
+            g_programState = "logging (original always called)";
+        } else {
+            g_programState = "NOT installed (glAttachShader/glLinkProgram hook failed)";
+            if (g_origAttachShader != NULL && g_origLinkProgram == NULL)
+                g_programState = "PARTIAL: attach hooked, link not (pass-through, no log)";
+        }
     }
     if (slotGetiv != 0)
         g_glGetShaderiv = *(GetShaderivFn *)slotGetiv;
@@ -805,7 +930,7 @@ static const char *g_dumpState = "not attempted";
 
 static void WriteStatus(uint64_t calls, void *lastPed) {
     double secs = (double)(NowNs() - g_firstCallNs) / 1e9;
-    char body[2100];
+    char body[2400];
     snprintf(body, sizeof(body),
              "SA-PED-ENDFIELD v" SAPE_VERSION " status\n"
              "Hook CPed::Render: %s\n"
@@ -817,11 +942,12 @@ static void WriteStatus(uint64_t calls, void *lastPed) {
              "Ped lighting hooks: %s\n"
              "Shader log: %s (unique shaders %d, PED-like %d)\n"
              "PED shader patch: %s; patched %d, failed %d (failed ones fell back to original)\n"
+             "Program log: %s (programs %d, PED programs %d, distinct PED fragment shaders %d)\n"
              "Config: enabled=%d ambient_scale=%.2f tint=%.2f/%.2f/%.2f (%s)\n"
              "Ped ambient changed: %llu times; last %.3f,%.3f,%.3f -> %.3f,%.3f,%.3f\n"
              "Visual change: PED-only ambient light (see config); nothing else\n",
              g_hookState, (unsigned long long)calls, secs, secs > 0.0 ? (double)calls / secs : 0.0, lastPed, g_dumpState,
-             g_lightState, g_shaderState, g_seenShaderCount, g_pedLikeShaders, g_patchState, g_patchedShaders, g_patchFailed, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
+             g_lightState, g_shaderState, g_seenShaderCount, g_pedLikeShaders, g_patchState, g_patchedShaders, g_patchFailed, g_programState, g_programsLogged, g_pedPrograms, g_seenPedFragCount, g_cfg.enabled ? 1 : 0, g_cfg.ambientScale, g_cfg.tintR, g_cfg.tintG, g_cfg.tintB, g_cfgSource,
              (unsigned long long)g_lightMods.load(std::memory_order_relaxed), g_lastOrig.red, g_lastOrig.green,
              g_lastOrig.blue, g_lastNew.red, g_lastNew.green, g_lastNew.blue);
     WriteEverywhere(SAPE_STATUS_FILE, body);
